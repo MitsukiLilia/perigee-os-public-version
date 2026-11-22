@@ -237,6 +237,68 @@ const Broadcast = {
             case 'npc':     this._initNpcTab(); break;
             case 'summary': this._initSummaryTab(); break;
         }
+        this.refreshTokenStrip();
+    },
+
+    // ===== v2.281 时间线 token 细条 + 总结设置（broadcast.summaryConfig，读取走 TimelineSummary.getConfig）=====
+    _fmtK(n) {
+        const v = Math.max(0, Math.round(Number(n) || 0));
+        if (v === 0) return '0';
+        // 不到 1k 也带 k：裸数字「340 / 100k」会被读成 340k
+        if (v < 1000) return `${Math.max(0.1, v / 1000).toFixed(1)}k`;
+        return v < 10000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v / 1000)}k`;
+    },
+
+    refreshTokenStrip() {
+        const strip = document.getElementById('broadcastTokenStrip');
+        if (!strip || typeof TimelineSummary === 'undefined') return;
+        const bc = AppState.data.broadcast || {};
+        const cfg = TimelineSummary.getConfig(bc);
+        const st = TimelineSummary.timelineStats(bc);
+        const k = n => this._fmtK(n);
+        const main = document.getElementById('bcTokenMain');
+        const sub = document.getElementById('bcTokenSub');
+        if (main) main.textContent = I18n.t('bc.token_main', { total: k(st.uncovered), threshold: k(cfg.threshold) });
+        if (sub) sub.textContent = I18n.t('bc.token_sub', { uncovered: k(st.uncovered), summaries: k(st.summaries) });
+        const over = st.uncovered > cfg.threshold;   // 上限只管未总结的量：总结压不动，算进来会永远超
+        strip.classList.toggle('over', over);
+        strip.title = over ? I18n.t('bc.token_over_title', '时间线已超过上限，建议总结') : I18n.t('bc.token_title', '点开设置');
+    },
+
+    openSummarySettings() {
+        if (typeof TimelineSummary === 'undefined') return;
+        const cfg = TimelineSummary.getConfig(AppState.data.broadcast);
+        document.getElementById('sumCfgThreshold').value = cfg.threshold;
+        document.getElementById('sumCfgAuto').checked = cfg.auto;
+        document.getElementById('sumCfgKeep').value = cfg.keepRecent;
+        document.getElementById('sumCfgMagazine').checked = cfg.magazine;
+        document.getElementById('summarySettingsModal').classList.add('active');
+    },
+
+    closeSummarySettings() {
+        document.getElementById('summarySettingsModal').classList.remove('active');
+    },
+
+    saveSummarySettings() {
+        const threshold = Math.round(Number(document.getElementById('sumCfgThreshold').value));
+        const keepRecent = Number(document.getElementById('sumCfgKeep').value);
+        if (!Number.isFinite(threshold) || threshold < 1000) { Utils.showToast(I18n.t('t.bc_sumcfg_threshold_invalid', '上限请填 1000 以上的数字')); return; }
+        if (!Number.isInteger(keepRecent) || keepRecent < 0) { Utils.showToast(I18n.t('t.bc_sumcfg_keep_invalid', '保留集数请填 0 或正整数')); return; }
+        const bc = AppState.data.broadcast;
+        const prev = bc.summaryConfig || {};
+        bc.summaryConfig = {
+            ...prev,
+            threshold,
+            auto: document.getElementById('sumCfgAuto').checked,
+            keepRecent,
+            magazine: document.getElementById('sumCfgMagazine').checked
+        };
+        // 新上限下已不超量 → 清「已提醒」
+        if (TimelineSummary.timelineStats(bc).uncovered <= threshold) bc.summaryConfig.reminded = false;
+        Utils.saveData();
+        this.closeSummarySettings();
+        this.refreshTokenStrip();
+        Utils.showToast(I18n.t('t.bc_sumcfg_saved', '✓ 设置已保存'));
     },
 
     _initWorldTab() {

@@ -238,6 +238,7 @@ Object.assign(Forum, {
         const data = AppState.data.forumData;
         if (!AppState.data.broadcast.officialInfo) AppState.data.broadcast.officialInfo = [];
 
+        const isNewEntry = !this.editingOfficialId;
         if (this.editingOfficialId) {
             const entry = AppState.data.broadcast.officialInfo.find(e => e.id === this.editingOfficialId);
             if (entry) {
@@ -287,6 +288,7 @@ Object.assign(Forum, {
         Utils.emitEvent('official_info_added', 'forum', { title: title, summary: (content || '').slice(0, 80) });
         document.getElementById('officialInfoModal').classList.remove('active');
         this.renderOfficialInfoList();
+        if (isNewEntry) this.checkTimelineBudget();   // v2.281 时间线预算：新增情报后检查
     },
 
     editOfficialInfoEntry(entryId) {
@@ -1038,6 +1040,7 @@ ${contentHint ? `補足：${contentHint}` : ''}${(document.getElementById('cafeA
     },
 
     renderOfficialInfoList() {
+        this._refreshBudgetStrip();
         const container = document.getElementById('officialInfoList');
         if (!container) return;
         const entries = AppState.data.broadcast.officialInfo || [];

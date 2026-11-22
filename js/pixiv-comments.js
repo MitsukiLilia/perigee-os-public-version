@@ -345,9 +345,13 @@ const PixivComments = {
     // ═══════════════ 生成层（完全独立于正文管线——作者铁律）═══════════════
 
     // ===== system prompt：世界观（含 v2.205 生贺自动继承）+ 防剧透 + 官方NPC禁令 + 输出格式 =====
-    _buildGenSystemPrompt(novel) {
+    _buildGenSystemPrompt(novel, ch) {
+        // 扫描文本：作品/章节标题+简介（head）+本话正文与已有评论（posts），交给 WorldContext 触发更早集
+        const scan = (ch && typeof Forum !== 'undefined' && Forum._scanOpts) ? Forum._scanOpts(
+            [novel.title, ch.title, ch.synopsis],
+            [String(ch.content || '').replace(/<[^>]*>/g, ''), ...(ch.commentsList || []).map(c => c && c.content)]) : undefined;
         const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext)
-            ? Forum.getWorldContext()
+            ? Forum.getWorldContext(scan)
             : (AppState.data.broadcast?.worldSetting || '');
         // 同人作家池的名字可以偶尔出现在评论里（世界的连续感）；作者本人不算——作者只在回复里出现
         const doujinNames = (AppState.data.twitterData?.fanFriends || [])
@@ -405,7 +409,7 @@ ${plain.slice(0, 6000)}
                 const _overrideCfg = AppState.data.pixivData?.settings?.apiOverride;
                 const raw = await Utils.callChatAPI(
                     [{ role: 'user', content: this._buildGenUserMsg(novel, ch, chIdx) }],
-                    this._buildGenSystemPrompt(novel),
+                    this._buildGenSystemPrompt(novel, ch),
                     _overrideCfg?.enabled ? _overrideCfg : null,
                     { temperature: 1.0 }
                 );

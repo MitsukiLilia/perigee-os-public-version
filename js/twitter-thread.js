@@ -269,6 +269,13 @@ Object.assign(Twitter, {
     },
 
     // ===== AI 生成回复 =====
+    // 回帖类生成的扫描文本（推文+引用原文+已有回复+本次用户输入），交给 WorldContext 触发更早集
+    _tweetScan(tweet, extra) {
+        if (typeof Forum === 'undefined' || !Forum._scanOpts || !tweet) return undefined;
+        return Forum._scanOpts([tweet.content, tweet.quotedTweet && tweet.quotedTweet.content],
+            [...(tweet.replies || []).map(r => r && r.content), extra]);
+    },
+
     async _generateReplies(tweetId, isNpc, opts = {}) {
         const t = this._ensureData();
         const arr = isNpc ? t.npcTweets : t.tweets;
@@ -295,7 +302,7 @@ Object.assign(Twitter, {
 
         try {
             const forumData = AppState.data.forumData || {};
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
             const npcs = AppState.data.broadcast.officialNpcs || [];
 
             // 既存リプライから「すでに反応済みのNPC」を抽出（重複返信防止）
@@ -1243,7 +1250,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         if (!tweet) return;
 
         const forumData = AppState.data.forumData || {};
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet, userReply.content)) : (AppState.data.broadcast.worldSetting || '');
         const npcs = AppState.data.broadcast.officialNpcs || [];
         const npcList = npcs.length ? '\n公式NPCアカウント（返信可能）:\n' + npcs.map(n => `・${n.name || n.role}`).join('\n') : '';
 
@@ -1752,7 +1759,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
         if (opts.manual) Utils.showToast(I18n.t('t.tw_generating_reactions', '関係者の反応を生成中…'), 4000);
 
         // 4) 一次 AI 调用，批量返回所有 quote + reply 内容
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
         const userIdentity = this._resolveTweetIdentity(tweet, false);
 
         const npcDir = shuffled.map(n => `- @${this._getNpcHandle(n).replace(/^@/, '')} ／ ${n.role || ''} ／ ${n.name || n.role}${n.bio ? ' ／ ' + n.bio : ''}${Utils.PROMPTS.npcPersonaInline(n)}`).join('\n');

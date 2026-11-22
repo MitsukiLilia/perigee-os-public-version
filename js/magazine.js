@@ -20,7 +20,8 @@ const Magazine = {
             reader: I18n.t('mag.type_reader_short', '読者コーナー'),
             charatalk: I18n.t('mag.type_charatalk_short', 'キャラ対談'),
             chart: I18n.t('mag.type_chart_short', '相関図'),
-            roundup: I18n.t('mag.type_roundup_short', '月間まとめ')
+            roundup: I18n.t('mag.type_roundup_short', '月間まとめ'),
+            recap: I18n.t('mag.type_recap', '回顾特集')
         };
     },
     _TYPE_COLORS: {
@@ -33,7 +34,8 @@ const Magazine = {
         reader: '#f59e0b',
         charatalk: '#ec4899',
         chart: '#06b6d4',
-        roundup: '#64748b'
+        roundup: '#64748b',
+        recap: '#b45309'
     },
     // 模板标签复用 mag.tpl_* — 前置 emoji 由 _FEATURE_EMOJIS 单独负责，这里取去 emoji 后的纯文字
     get _FEATURE_LABELS() {
@@ -82,7 +84,7 @@ const Magazine = {
             const color = this._TYPE_COLORS[a.type] || '#888';
             const label = this._TYPE_LABELS[a.type] || a.type;
             // 副标题：人气投票/企划显示 featureLabel 或主题摘要，访谈显示 NPC 名
-            const subtitle = (a.type === 'poll' || a.type === 'feature')
+            const subtitle = (a.type === 'poll' || a.type === 'feature' || a.type === 'recap')
                 ? (a.featureLabel ? `[${this._escHtml(a.featureLabel)}] ` : '') + this._escHtml((a.theme || '').slice(0, 30))
                 : this._escHtml(npcNames || '—');
             const saved = a.savedToForumId
@@ -154,8 +156,8 @@ const Magazine = {
                 html += this._renderCharaTalkContent(lines);
             } else if (article.type === 'chart') {
                 html += this._renderChartContent(lines);
-            } else if (article.type === 'column') {
-                // コラム：段落渲染（按空行分段）
+            } else if (article.type === 'column' || article.type === 'recap') {
+                // コラム/振り返り特集：段落渲染（按空行分段；不做「名前：」拆分，引用台词原样）
                 html += '<div class="magazine-qa-body">';
                 lines.forEach(line => {
                     const trimmed = line.trim();
@@ -1111,6 +1113,69 @@ TITLE: [記事タイトル、例：「今月のファンダム総まとめ！激
         this.openArticle(article.id);
     },
 
+    // ===== 振り返り特集：总结保存后后台生成（不开文章/不跳转/不碰弹窗）=====
+    // 素材只有这一期总结 content + 世界观设定，不调 WorldContext.get()（省 token）；文章只读，不回流时间线/情报
+    _buildRecapPrompt(summary, periodNo) {
+        const magName = AppState.data.magazineData?.magazineName || 'Animage';
+        const setting = (AppState.data.broadcast?.worldSetting || '').trim();
+        const titles = (summary.titleIndex || []).filter(Boolean);
+        return `あなたはアニメ雑誌 ${magName} の専属ジャーナリストです。
+これまでの放送を振り返る「振り返り特集」（第${periodNo}期）の記事を、自然な日本語で執筆してください。
+
+【作品の基本設定】
+${setting || '（未設定）'}
+
+【今回振り返る範囲の総括資料】
+${titles.length ? '収録話：' + titles.map(t => `【${t}】`).join('') + '\n' : ''}${summary.content}
+
+RULES:
+- 素材は上の総括資料に書かれていることだけ。資料にない出来事・台詞・スタッフコメント・読者のお便りを作品の事実として捏造しないこと
+- 記者自身の感想・解説・熱量は自由に書いてよい
+- 名場面・名台詞を中心に各話を振り返り、この期間に発表された公式ニュースが資料にあればそれにも触れること
+- 台詞を引用するときは、資料の「」内の文言を一字一句そのまま、資料と同じ言語で書き写すこと。翻訳・言い換え・要約・日本語化は一切禁止
+- 各話に触れるときは資料にある元のタイトルをそのまま使うこと
+- 「关键词：」で始まる行は索引用のメモであり、記事の内容として扱わないこと（羅列・引用しない）
+- 本文は日本語。プレーンテキストのみ——Markdownフォーマット（**、#、箇条書き記号など）は一切使用しないこと
+
+OUTPUT FORMAT（厳守すること）:
+TITLE: [記事タイトル]
+
+（本文をそのまま開始する）`;
+    },
+
+    async generateRecapFromSummary(summary, { periodNo } = {}) {
+        if (!summary || !summary.content) return null;
+        const res = await Utils.withLock('mag_recap_' + summary.id, async () => {
+            try {
+                const no = periodNo || 1;
+                const response = await Utils.callChatAPI([{ role: 'user', content: '振り返り特集記事を生成してください。' }], this._buildRecapPrompt(summary, no));
+                const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+                const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : `振り返り特集 第${no}期`;
+                const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+                const titles = (summary.titleIndex || []).filter(Boolean);
+                const theme = titles.length ? `【${titles[0]}】${titles.length > 1 ? '〜【' + titles[titles.length - 1] + '】' : ''}` : `第${no}期`;
+                if (!AppState.data.magazineData) AppState.data.magazineData = { magazineName: 'Animage', articles: [] };
+                const magazineData = AppState.data.magazineData;
+                const article = {
+                    id: Utils.generateId(), type: 'recap', npcIds: [], theme,
+                    afterPlotId: null, title, content: articleContent,
+                    createdAt: Date.now(), savedToForumId: null, sourceSummaryId: summary.id
+                };
+                if (!magazineData.articles) magazineData.articles = [];
+                magazineData.articles.push(article);
+                Utils.saveData();
+                if (Utils.emitEvent) Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
+                this.renderArticleList();
+                Utils.showToast(I18n.t('t.mag_recap_done', '✓ 杂志回顾特集已生成'));
+                return article;
+            } catch (e) {
+                Utils.showToast(I18n.t('t.mag_recap_failed', '杂志回顾特集生成失败：') + (e && e.message || ''));
+                throw e;
+            }
+        });
+        return res.ran ? res.value : null;
+    },
+
     // ===== 人气投票正文渲染 =====
     _POLL_MEDALS: { 1: '🥇', 2: '🥈', 3: '🥉' },
 
@@ -1416,6 +1481,7 @@ TITLE: [記事タイトル、例：「今月のファンダム総まとめ！激
                 chart: 'これはキャラクター相関図です。◆と矢印（⇔/→）の形式を維持し、キャラクター名は原文のまま残すこと。関係性の描写と編集部注を翻訳すること。',
                 poll: 'これはキャラクター人気投票結果です。ランキング形式（X位）を維持し、「」内の読者コメントを翻訳すること。',
                 feature: 'これはキャラクター企画特集です。◆キャラクター名の形式を維持し、キャラクター名は原文のまま残すこと。',
+                recap: 'これは放送回の振り返り特集です。「」内の引用台詞と各話タイトルは原文のまま残し、それ以外の地の文を翻訳すること。',
             };
             const typeHint = _tlHints[article.type] || '原文の構造を維持すること。';
             const systemPrompt = `あなたはプロの日中アニメ翻訳者です。以下の日本語雑誌記事を完全に翻訳してください。
@@ -1874,6 +1940,7 @@ body { font-family: 'Noto Serif JP', 'Noto Serif SC', 'Yu Mincho', 'Hiragino Min
 .p-cover[data-type="charatalk"]{ background: linear-gradient(145deg, #2a0a2a 0%, #4a154a 40%, #6b206b 100%); }
 .p-cover[data-type="chart"]    { background: linear-gradient(145deg, #0a2a2a 0%, #154a4a 40%, #206b6b 100%); }
 .p-cover[data-type="roundup"]  { background: #3a4a5c; }
+.p-cover[data-type="recap"]    { background: #5a4632; }
 /* body text */
 .p-body { font-size: 13px; line-height: 1.8; }
 .p-body .q { color: #666; font-style: italic; margin: 14px 0 4px; }
@@ -1950,6 +2017,7 @@ ${tocHtml}
                 if (dlg) { html += `<div class="a"><span class="name">${this._escHtml(dlg[1])}：</span>「${this._escHtml(dlg[2])}」</div>`; return; }
                 if (!trimmed.includes('「')) { html += `<div class="narrator">${this._escHtml(trimmed)}</div>`; return; }
             }
+            if (article.type === 'recap') { html += `<div class="a">${this._escHtml(trimmed)}</div>`; return; }
             if (trimmed.startsWith('――') || trimmed.startsWith('——')) {
                 html += `<div class="q">${this._escHtml(trimmed)}</div>`; return;
             }

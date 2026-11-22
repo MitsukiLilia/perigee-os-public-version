@@ -4,7 +4,8 @@
 // 运行时依赖：AppState / Utils.getActiveWorldBookIds / Forum._getNpcLabel / OFFICIAL_CATEGORIES（forum.js 顶部 const，
 // 跨脚本共享全局词法环境）——均为调用时才解引用，本文件虽先于 forum.js 加载亦安全（首次调用远在两者执行完之后）
 const WorldContext = {
-    get() {
+    // opts.scan：可选，回帖类调用传入的已有讨论文字，用于触发更早集的完整块
+    get(opts) {
         const data = AppState.data.forumData;
         let context = '';
         if (AppState.data.broadcast.worldSetting) context += `【世界观设定】\n${AppState.data.broadcast.worldSetting}\n\n`;
@@ -52,9 +53,13 @@ const WorldContext = {
         const hasSummaries = mergedSummaries.length > 0 || plotSummaries.length > 0 || officialSummaries.length > 0;
         if (hasSummaries) {
             context += `── 早期内容总结（已压缩）──\n`;
+            // 超量时更早各期改为「索引 + 触发块」；未超量 _compact 为 null，输出与旧版逐字节相同
+            const _compact = WorldContext._compactOlder(AppState.data.broadcast, plotCoveredSet, offCoveredSet, opts);
+            if (_compact) context += `（说明：较早各期只列出每一集的「【标题】一句话」索引；完整展开的几集是与当前话题相关的内容。索引中列出的每一集都已经播出。）\n`;
             mergedSummaries.forEach((s, i) => {
                 const titleList = (s.titleIndex || []).join('、') || `共${(s.coveredPlotIds || []).length}条剧情`;
-                context += `[综合总结·第${i + 1}期（涵盖：${titleList}）]\n${s.content}\n\n`;
+                const body = _compact && _compact.has(i) ? _compact.get(i) : s.content;
+                context += `[综合总结·第${i + 1}期（涵盖：${titleList}）]\n${body}\n\n`;
             });
             // 旧字段兼容输出
             plotSummaries.forEach((s, i) => {
@@ -171,6 +176,63 @@ const WorldContext = {
 
         if (typeof Anniversary !== 'undefined') context += Anniversary.getContextSection();
         return context;
+    },
+
+    // 总结估算量超过阈值一半且多于 2 期时：最近 2 期之外的每期切成集，
+    // 输出「【标题】一句话」索引，被关键词触发/回想选中的集换成完整块。返回 Map<期下标, 正文> 或 null
+    _compactOlder(b, plotCoveredSet, offCoveredSet, opts) {
+        if (typeof TimelineSummary === 'undefined') return null;
+        const TS = TimelineSummary;
+        const merged = b.mergedSummaries || [];
+        if (merged.length <= 2) return null;
+        if (TS.timelineStats(b).summaries <= TS.getConfig(b).threshold / 2) return null;
+
+        // 切不出集的期不进入，由调用方整期全文输出
+        const older = [];
+        const flat = [];
+        merged.slice(0, -2).forEach((s, i) => {
+            const parsed = TS.parseEpisodeBlocks(s.content, s.titleIndex);
+            if (!parsed) return;
+            older.push({ i, parsed, base: flat.length });
+            flat.push(...parsed.episodes);
+        });
+        if (!older.length) return null;
+
+        // 扫描文本 = 未总结剧情 + 未总结情报 + 调用方传入
+        const scan = [
+            ...(b.plotProgress || []).filter(p => !plotCoveredSet.has(p.id)).map(p => p.content || ''),
+            ...(b.officialInfo || []).filter(e => !offCoveredSet.has(e.id)).map(e => e.content || ''),
+            (opts && typeof opts.scan === 'string') ? opts.scan : '',
+        ].join('\n');
+        const sel = TS.selectTriggered(flat, scan);
+
+        // 缺「一句话」行时取梗概首行前 40 字
+        const _oneLine = (ep) => {
+            if (ep.oneLine) return ep.oneLine;
+            const ln = ep.full.split('\n').slice(1).map(l => l.trim())
+                .find(l => l && !l.startsWith('・') && !/^一句话\s*[：:]/.test(l));
+            if (!ln) return '';
+            return [...ln].length > 40 ? [...ln].slice(0, 40).join('') + '…' : ln;
+        };
+
+        const out = new Map();
+        older.forEach(({ i, parsed, base }) => {
+            const parts = [];
+            if (parsed.head) parts.push(parsed.head);
+            let run = [];
+            parsed.episodes.forEach((ep, k) => {
+                if (sel.has(base + k)) {
+                    if (run.length) { parts.push(run.join('\n')); run = []; }
+                    parts.push(ep.full);
+                } else {
+                    run.push(`【${ep.title}】${_oneLine(ep)}`);
+                }
+            });
+            if (run.length) parts.push(run.join('\n'));
+            if (parsed.tail) parts.push(parsed.tail);
+            out.set(i, parts.join('\n\n'));
+        });
+        return out;
     },
 };
 window.WorldContext = WorldContext;

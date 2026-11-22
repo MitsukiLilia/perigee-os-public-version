@@ -3170,6 +3170,51 @@ body.dark-mode .widget-clock {
 .broadcast-tab-panel.active {
     display: block;
 }
+/* v2.281 时间线 token 细条（各 tab 常驻，点开设置） */
+.bc-token-strip {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 6px 16px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-card);
+    border: none;
+    border-bottom: 1px solid var(--border-light);
+    font-variant-numeric: tabular-nums;
+    text-align: left;
+    cursor: pointer;
+}
+.bc-token-main { font-weight: 600; white-space: nowrap; }
+.bc-token-sub { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+.bc-token-icon { width: 14px; height: 14px; flex-shrink: 0; }
+.bc-token-strip.over { color: var(--warning-color); }
+.bc-token-strip.over .bc-token-main::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--warning-color);
+    vertical-align: middle;
+}
+/* 超量提醒横幅：叠在周边横幅之上，长文案可换行 */
+/* 左右贴边而不是 left:50% 居中：居中写法的可用宽度只有半屏，长文案会被挤成一竖条 */
+.goods-quick-banner.summary-budget-banner {
+    bottom: calc(124px + env(safe-area-inset-bottom, 0px));
+    left: 16px;
+    right: 16px;
+    transform: translateY(20px);
+    white-space: normal;
+    box-sizing: border-box;
+}
+.goods-quick-banner.summary-budget-banner.show { transform: translateY(0); }
+.summary-budget-banner .goods-quick-text { flex: 1; min-width: 0; }
+.summary-budget-banner .goods-quick-btn { flex: 0 0 auto; width: auto; white-space: nowrap; }
+.summary-budget-banner .goods-quick-close { flex: 0 0 auto; }
 
 .glass-btn.danger-text {
     color: var(--danger-color);

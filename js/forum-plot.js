@@ -90,6 +90,7 @@ Object.assign(Forum, {
 
             // 周边快速入口提示
             this._showGoodsQuickBanner();
+            this.checkTimelineBudget();
 
             // 日本同人圈自动生成 — pixiv 独立开关（fire-and-forget，不阻塞论坛操作）
             if (AppState.data.pixivData?.settings?.autoGenOnNewPlot) {
@@ -137,6 +138,7 @@ Object.assign(Forum, {
     },
 
     renderPlotList() {
+        this._refreshBudgetStrip();
         const container = document.getElementById('plotProgressList');
         if (!container) return;
         const plots = AppState.data.broadcast.plotProgress || [];
@@ -236,6 +238,7 @@ Object.assign(Forum, {
 
     // 动态渲染 modal 内容
     _renderSummaryModal() {
+        this._refreshBudgetStrip();
         const data = AppState.data.forumData;
         const mergedSummaries = AppState.data.broadcast.mergedSummaries || [];
         // 旧字段兼容展示
@@ -350,6 +353,7 @@ Object.assign(Forum, {
         hintEl.textContent = I18n.t('forum.summary_scope_hint', { parts: parts.join(' + ') });
     },
 
+    // 手动：选范围 → 生成 → 预览 → 用户确认保存。与自动总结共用锁 timelineSummary
     async doGenerateSummary() {
         const sel = document.getElementById('summaryUntilSelect');
         if (!sel) return;
@@ -358,93 +362,178 @@ Object.assign(Forum, {
         if (!scope || scope.plots.length === 0) { Utils.showToast(I18n.t('t.forum_select_summary_scope', '请选择总结范围')); return; }
 
         const btn = document.getElementById('summaryGenerateBtn');
-        if (btn) { const _sumLbl = btn.querySelector('.fch-svg-label'); if (_sumLbl) _sumLbl.textContent = I18n.t('forum.summary_generating', '生成中...'); else btn.textContent = I18n.t('forum.summary_generating', '生成中...'); btn.disabled = true; }
+        await Utils.withLock('timelineSummary', async () => {
+            if (btn) { const _sumLbl = btn.querySelector('.fch-svg-label'); if (_sumLbl) _sumLbl.textContent = I18n.t('forum.summary_generating', '生成中...'); else btn.textContent = I18n.t('forum.summary_generating', '生成中...'); btn.disabled = true; }
+            try {
+                this._summaryPreviewData = await this._generateSummaryForScope(scope);
+                this._renderSummaryModal();
+            } catch (e) {
+                Utils.showToast(I18n.t('t.forum_gen_failed', '生成失败：') + e.message);
+                console.error('[Summary Gen Error]', e);
+            } finally {
+                // 兜底恢复按钮：成功时 _renderSummaryModal 会重建按钮、这里操作旧引用无害；万一渲染抛异常也保证不卡死在「生成中」
+                if (btn) { const _sumErrLbl = btn.querySelector('.fch-svg-label'); if (_sumErrLbl) _sumErrLbl.textContent = I18n.t('forum.summary_gen_default_btn', 'AI 生成总结'); else btn.textContent = I18n.t('forum.summary_gen_default_btn', 'AI 生成总结'); btn.disabled = false; }
+            }
+        }, () => Utils.showToast(I18n.t('t.summary_busy', '正在生成总结，请稍候')));
+    },
 
-        try {
-            const data = AppState.data.forumData;
+    // 一期总结的生成（手动预览 / 自动保存共用）：返回待保存数据，失败抛错
+    // v2.281：已是总结格式（summaryForm）且范围内没有附带情报的集不送模型，原样搬进这一期；没有要送的就不调用
+    async _generateSummaryForScope(scope) {
+        // 基础世界观（不调用 getWorldContext 避免泄露全量内容）
+        let baseContext = '';
+        if (AppState.data.broadcast.worldSetting) baseContext += `【世界观设定】\n${AppState.data.broadcast.worldSetting}\n\n`;
+        const _sumWbIds = Utils.getActiveWorldBookIds();
+        _sumWbIds.forEach(wbId => {
+            const book = (AppState.data.worldBooks || []).find(b => b.id === wbId);
+            if (book && book.entries) {
+                baseContext += `【世界书「${book.name}」】\n`;
+                book.entries.filter(e => e.enabled !== false).forEach(e => { baseContext += `[${e.title}] ${e.content}\n`; });
+                baseContext += '\n';
+            }
+        });
 
-            // 基础世界观（不调用 getWorldContext 避免泄露全量内容）
-            let baseContext = '';
-            if (AppState.data.broadcast.worldSetting) baseContext += `【世界观设定】\n${AppState.data.broadcast.worldSetting}\n\n`;
-            const _sumWbIds = Utils.getActiveWorldBookIds();
-            _sumWbIds.forEach(wbId => {
-                const book = (AppState.data.worldBooks || []).find(b => b.id === wbId);
-                if (book && book.entries) {
-                    baseContext += `【世界书「${book.name}」】\n`;
-                    book.entries.filter(e => e.enabled !== false).forEach(e => { baseContext += `[${e.title}] ${e.content}\n`; });
-                    baseContext += '\n';
-                }
+        // 构建待总结内容（剧情 + 关联情报交织）
+        let contentToSummarize = '';
+        const plotTitles = [];
+        const infoTitles = [];
+        const infosByPlot = {};
+        scope.infos.forEach(e => {
+            const key = e.afterPlotId || '__pre__';
+            if (!infosByPlot[key]) infosByPlot[key] = [];
+            infosByPlot[key].push(e);
+        });
+
+        // 剧情开始前的情报
+        if (infosByPlot['__pre__']) {
+            contentToSummarize += `── 剧情开始前的官方情报 ──\n`;
+            infosByPlot['__pre__'].forEach(e => {
+                const cat = OFFICIAL_CATEGORIES[e.category] || { label: e.category };
+                const title = e.title || e.content.slice(0, 20);
+                contentToSummarize += `[${cat.labelJa || cat.label}]《${title}》\n${e.content}\n\n`;
+                infoTitles.push(title);
             });
+        }
 
-            // 构建待总结内容（剧情 + 关联情报交织）
-            let contentToSummarize = '';
-            const plotTitles = [];
-            const infoTitles = [];
-            const infosByPlot = {};
-            scope.infos.forEach(e => {
-                const key = e.afterPlotId || '__pre__';
-                if (!infosByPlot[key]) infosByPlot[key] = [];
-                infosByPlot[key].push(e);
-            });
+        // 每集去向：总结格式且无附带情报 → 原样搬；其余送模型
+        const hasSummaryForm = scope.plots.some(p => p.summaryForm);
+        const plan = scope.plots.map(p => ({ plot: p, verbatim: !!p.summaryForm && !infosByPlot[p.id] }));
 
-            // 剧情开始前的情报
-            if (infosByPlot['__pre__']) {
-                contentToSummarize += `── 剧情开始前的官方情报 ──\n`;
-                infosByPlot['__pre__'].forEach(e => {
+        // 剧情条目 + 其后情报（原样搬的集不进模型输入）
+        plan.forEach(({ plot: p, verbatim }) => {
+            plotTitles.push(p.title);
+            if (verbatim) return;
+            if (p.summaryForm) contentToSummarize += `（下面这一集已经是总结格式：它的各行保持原样，只把其后发布的官方情报写进梗概的末尾。）\n`;
+            contentToSummarize += `【${p.title}】\n${p.content}\n\n`;
+            if (infosByPlot[p.id]) {
+                infosByPlot[p.id].forEach(e => {
                     const cat = OFFICIAL_CATEGORIES[e.category] || { label: e.category };
                     const title = e.title || e.content.slice(0, 20);
-                    contentToSummarize += `[${cat.labelJa || cat.label}]《${title}》\n${e.content}\n\n`;
+                    contentToSummarize += `  ↳ [${cat.labelJa || cat.label}]《${title}》（${p.title}后发布）\n${e.content}\n\n`;
                     infoTitles.push(title);
                 });
             }
+        });
 
-            // 剧情条目 + 其后情报
-            scope.plots.forEach((p, i) => {
-                plotTitles.push(p.title);
-                contentToSummarize += `【${p.title}】\n${p.content}\n\n`;
-                if (infosByPlot[p.id]) {
-                    infosByPlot[p.id].forEach(e => {
-                        const cat = OFFICIAL_CATEGORIES[e.category] || { label: e.category };
-                        const title = e.title || e.content.slice(0, 20);
-                        contentToSummarize += `  ↳ [${cat.labelJa || cat.label}]《${title}》（${p.title}后发布）\n${e.content}\n\n`;
-                        infoTitles.push(title);
-                    });
-                }
-            });
+        let output = null;
+        const needModel = !!infosByPlot['__pre__'] || plan.some(x => !x.verbatim);
+        if (needModel) {
+            // v2.281 长剧情总结：按集成块（标题锚点→一句话→梗概→名场面・名台词→关键词），篇幅跟原文走，台词逐字保留原语言。
+            // 下游（world-context.js）按 titleIndex 把 content 切成一集一块（TimelineSummary.parseEpisodeBlocks）。
+            const systemPrompt = `你是一个动漫/游戏剧情整理助手。请将用户提供的各集剧情与官方情报，按集整理成一期阶段性总结。
+这份总结之后会代替原文，成为粉丝讨论这部作品时唯一能查到的早期记录。原文里日后会被人重新提起的东西，要在这里留得住。
 
-            const systemPrompt = `你是一个动漫/游戏剧情整理助手。请将用户提供的剧情进展与官方情报记录，整合成一段连贯、完整的综合总结文字。
-要求：
-- 涵盖所有剧情节点、角色发展、关键事件，以及各剧情节点之后的官方情报（周边/访谈/活动等）
-- 保持时间顺序，剧情与情报穿插呈现
-- 【重要】必须在总结正文中保留各剧情条目的原始标题作为锚点（如"ep1では〜""第3話で〜"），确保能准确知道每段剧情发生在哪一话
-- 官方情报以"〜之后发布了〜"的形式自然融入正文
-- 保留可能被后续讨论引用的重要细节（伏笔、名台词、转折点）
+【格式】
+- 按时间顺序逐集书写。每集以该剧情条目的原始标题单独一行开头，写作「【原始标题】」，标题一字不改，确保能准确知道每段剧情发生在哪一话
+- 标题下一行写「一句话：」，用三四十字说清这一集是什么
+- 一句话之后写一段梗概；梗概之后另起行列出该集的名场面・名台词，每条一行，写作：・名场面・名台词：一句话交代当时的画面与情境 —— 「原话」
+  只有画面、没有特定台词的，写到画面为止
+- 每集的最后一行写「关键词：」，词与词之间用「／」隔开
+- 该集之后发布的官方情报（周边/访谈/活动等），以"〜之后发布了〜"的形式写进该集梗概的末尾；剧情开始前的官方情报写在第一集之前，单独一段
+- 纯文本，不使用 Markdown 标记
+
+【梗概】
 - 使用简洁流畅的中文
-- 篇幅500-1000字（视内容量调整）
+- 篇幅跟着该集原文走：原文只有几百字的，两三句交代清楚即可；原文是数千字的长篇，写200〜400字
+- 写结果和转折，不逐步复述过程：打斗、破解、筹备这类戏，写清用了什么、结果如何就够
+- 写清这一集发生了什么、谁与谁的关系有了什么变化、局势转向了哪里
+- 以下几类细节，即使在当集只是顺带一笔，也要写出它具体的名字或数目，不要概括成一类东西：
+  · 有名有姓的配角及其身份
+  · 有名字的物品、食物、地点、招式
+  · 角色之间的约定、暗号、信物
+  · 具体的数字与年份
+  · 当集没有了结的事：被发现却没处理的把柄、被看见却没说破的事、留下的疑问
+- 梗概里转述对话或心理时不加引号，不替角色编台词；专有名称照常书写
+
+【名场面・名台词】
+- 用观众的眼光挑：这部作品播到很后面时，看过的人回想起这一集，还会拿出来说、拿出来引用、反复回味的是哪一幕、哪一句
+- 值得挑的通常是：角色露出平时不示人的一面、或两人的关系从此不同的那一刻；一句话就立住人物、让人记到最后的台词；情绪或局势在这里到顶的画面；紧张当中忽然让人笑出来的一幕
+- 设定讲解、战术步骤再复杂，也不算名场面
+- 每集0〜3条，挑哪些由你判断。平淡的过渡集一条不写是正常的，不要为了凑数把普通对话算进来
+- 台词必须从原文逐字照抄：原文是什么语言就保留什么语言，不翻译、不润色、不改标点
+- 一条只引最要紧的一两句；长段台词截取其中最核心的句子，不整段搬
+- 原文里被叙述隔开的两句话，写成「前一句」「后一句」并列，不拼成一句，不补原文没有的字
+
+【关键词】
+- 列这一集特有的东西：有名有姓的配角、物品、食物、地点、招式、暗号
+- 这一集之后发布的官方情报，把它的名称也列进来：周边名、活动名、访谈或节目的名称与出场的人
+- 每个词取原文里最核心的短名称，不带修饰语
+- 日本观众会用的日语写法与原文不同时，在后面用全角括号附上，写作：原文写法（日语写法）；假名和汉字两种写法都常见的，括号里用顿号并列；两边字形完全相同的不加括号
+- 前面的集已经列过、这一集只是顺带提到的，不重复列
+- 几乎每集都出场的主要角色不列
+- 每集3〜8个
+
+【时态与结尾】
 - 【极重要】全文必须使用过去式，明确表达所有事件均已发生（"已播出""已公开""发布了"等），严禁使用"将播出""预计""期待"等未来语气描述已发生的事件
 - 【极重要】总结结尾必须单独一行写：「截至本总结，最新已发生的剧情节点为：[最后一个剧情条目的原始标题]」，让读者清楚知道当前时间线进度
 - 只输出总结正文，不要有额外标题或说明`;
 
-            const messages = [{ role: 'user', content: `${baseContext}请将以下剧情进展与官方情报整合成综合总结：\n\n${contentToSummarize}` }];
-
-            const summaryContent = await Utils.callChatAPI(messages, systemPrompt);
-            this._summaryPreviewData = {
-                content: summaryContent.trim(),
-                coveredPlotIds: scope.plots.map(p => p.id),
-                coveredInfoIds: scope.infos.map(e => e.id),
-                titleIndex: plotTitles,
-                plotTitles,
-                infoTitles
-            };
-            this._renderSummaryModal();
-
-        } catch (e) {
-            Utils.showToast(I18n.t('t.forum_gen_failed', '生成失败：') + e.message);
-            console.error('[Summary Gen Error]', e);
-        } finally {
-            // 兜底恢复按钮：成功时 _renderSummaryModal 会重建按钮、这里操作旧引用无害；万一渲染抛异常也保证不卡死在「生成中」
-            if (btn) { const _sumErrLbl = btn.querySelector('.fch-svg-label'); if (_sumErrLbl) _sumErrLbl.textContent = I18n.t('forum.summary_gen_default_btn', 'AI 生成总结'); else btn.textContent = I18n.t('forum.summary_gen_default_btn', 'AI 生成总结'); btn.disabled = false; }
+            const partNote = hasSummaryForm ? '以下只是这一期中需要整理的几集，其余各集已另行处理；每集仍按格式单独成块，标题一字不改。\n\n' : '';
+            const messages = [{ role: 'user', content: `${baseContext}请将以下剧情进展与官方情报整合成综合总结：\n\n${partNote}${contentToSummarize}` }];
+            output = await Utils.callChatAPI(messages, systemPrompt);
         }
+
+        // 拼装：范围内没有总结格式的集 → 模型输出原样；否则按集顺序拼回、进度行本地写
+        const assembled = TimelineSummary.assembleSummary({
+            episodes: plan.map(({ plot, verbatim }) => ({ title: plot.title, content: plot.content, verbatim })),
+            output,
+            hasSummaryForm
+        });
+        if (!assembled.ok) throw new Error(I18n.t('t.summary_split_failed', '模型输出没能按集切开，这期没有保存'));
+
+        return {
+            content: assembled.content,
+            coveredPlotIds: scope.plots.map(p => p.id),
+            coveredInfoIds: scope.infos.map(e => e.id),
+            titleIndex: plotTitles,
+            plotTitles,
+            infoTitles
+        };
+    },
+
+    // 落盘一期总结（手动确认 / 自动共用）；之后按设置 fire-and-forget 出杂志特集
+    _saveSummaryRecord(pd, content) {
+        if (!AppState.data.broadcast.mergedSummaries) AppState.data.broadcast.mergedSummaries = [];
+        const summary = {
+            id: Utils.generateId(),
+            createdAt: Date.now(),
+            coveredPlotIds: pd.coveredPlotIds,
+            coveredInfoIds: pd.coveredInfoIds,
+            titleIndex: pd.titleIndex,
+            content
+        };
+        AppState.data.broadcast.mergedSummaries.push(summary);
+        const periodNo = AppState.data.broadcast.mergedSummaries.length;
+        // 回落到阈值内 → 清「已提醒」，下次越线再提醒
+        const bc = AppState.data.broadcast;
+        if (bc.summaryConfig && bc.summaryConfig.reminded
+            && TimelineSummary.timelineStats(bc).uncovered <= TimelineSummary.getConfig(bc).threshold) bc.summaryConfig.reminded = false;
+        Utils.saveData();
+        if (TimelineSummary.getConfig(AppState.data.broadcast).magazine
+            && typeof Magazine !== 'undefined' && Magazine.generateRecapFromSummary) {
+            Magazine.generateRecapFromSummary(summary, { periodNo }).catch(e => console.error('[Recap]', e));
+        }
+        return summary;
     },
 
     confirmSaveSummary() {
@@ -452,24 +541,103 @@ Object.assign(Forum, {
         const content = document.getElementById('summaryPreviewContent').value.trim();
         if (!content) { Utils.showToast(I18n.t('t.forum_summary_content_required', '总结内容不能为空')); return; }
 
-        const data = AppState.data.forumData;
-        if (!AppState.data.broadcast.mergedSummaries) AppState.data.broadcast.mergedSummaries = [];
-
-        const summary = {
-            id: Utils.generateId(),
-            createdAt: Date.now(),
-            coveredPlotIds: this._summaryPreviewData.coveredPlotIds,
-            coveredInfoIds: this._summaryPreviewData.coveredInfoIds,
-            titleIndex: this._summaryPreviewData.titleIndex,
-            content
-        };
-        AppState.data.broadcast.mergedSummaries.push(summary);
-
+        this._saveSummaryRecord(this._summaryPreviewData, content);
         this._summaryPreviewData = null;
-        Utils.saveData();
         this.renderPlotList();
         this._renderSummaryModal();
         Utils.showToast(I18n.t('t.forum_summary_saved', '✓ 综合总结已保存'));
+    },
+
+    // ===== v2.281 时间线预算：超阈值提醒 / 自动总结 =====
+    // 新增剧情/情报后调用。未超：清「已提醒」；超了：自动开且未总结集数 > keepRecent → 自动总结，否则每次越线提醒一次
+    checkTimelineBudget() {
+        const bc = AppState.data.broadcast;
+        if (!bc || typeof TimelineSummary === 'undefined') return;
+        const cfg = TimelineSummary.getConfig(bc);
+        const st = TimelineSummary.timelineStats(bc);
+        if (st.uncovered <= cfg.threshold) {
+            if (bc.summaryConfig && bc.summaryConfig.reminded) { bc.summaryConfig.reminded = false; Utils.saveData(); }
+            return;
+        }
+        const uncovered = this._uncoveredPlotsForBudget();
+        const canAuto = cfg.auto && uncovered.length > cfg.keepRecent
+            && !this._summaryPreviewData && !Utils.isLocked('timelineSummary');
+        if (canAuto) {
+            const until = uncovered[uncovered.length - cfg.keepRecent - 1];
+            this._autoSummarize(until.id);
+            return;
+        }
+        this._remindTimelineBudget(st, cfg);
+    },
+
+    // 放送局 token 细条（broadcast 数据变动后的渲染入口顺手刷新）
+    _refreshBudgetStrip() {
+        if (typeof Broadcast !== 'undefined' && Broadcast.refreshTokenStrip) Broadcast.refreshTokenStrip();
+    },
+
+    _uncoveredPlotsForBudget() {
+        const bc = AppState.data.broadcast;
+        const covered = new Set([
+            ...(bc.mergedSummaries || []).flatMap(s => (s && s.coveredPlotIds) || []),
+            ...(bc.plotSummaries || []).flatMap(s => (s && s.coveredIds) || [])
+        ]);
+        return (bc.plotProgress || []).filter(p => !covered.has(p.id));
+    },
+
+    // 同一次越线只提醒一次（标记存 broadcast.summaryConfig.reminded，回落到阈值内时清掉）
+    _remindTimelineBudget(st, cfg) {
+        const bc = AppState.data.broadcast;
+        if (!bc.summaryConfig) bc.summaryConfig = {};
+        if (bc.summaryConfig.reminded) return;
+        bc.summaryConfig.reminded = true;
+        Utils.saveData();
+
+        const existing = document.getElementById('summaryBudgetBanner');
+        if (existing) existing.remove();
+        const k = n => (typeof Broadcast !== 'undefined' && Broadcast._fmtK) ? Broadcast._fmtK(n) : String(n);
+        const banner = document.createElement('div');
+        banner.id = 'summaryBudgetBanner';
+        banner.className = 'goods-quick-banner summary-budget-banner';
+        banner.innerHTML = `
+<span class="goods-quick-text" style="display:inline-flex;align-items:center;gap:6px;"><svg style="width:14px;height:14px;flex-shrink:0;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>${Utils.escapeHtml(I18n.t('bc.budget_remind_text', { total: k(st.uncovered), threshold: k(cfg.threshold) }))}</span>
+<button class="glass-btn goods-quick-btn" onclick="Forum._goToSummaryTab()">${I18n.t('bc.budget_remind_btn', '去总结')}</button>
+<button class="goods-quick-close" onclick="document.getElementById('summaryBudgetBanner').remove()">×</button>`;
+        document.body.appendChild(banner);
+        requestAnimationFrame(() => banner.classList.add('show'));
+        setTimeout(() => {
+            banner.classList.remove('show');
+            setTimeout(() => banner.remove(), 300);
+        }, 10000);
+    },
+
+    _goToSummaryTab() {
+        const b = document.getElementById('summaryBudgetBanner');
+        if (b) b.remove();
+        if (AppState.currentScreen !== 'broadcast' && typeof Navigation !== 'undefined') Navigation.goTo('broadcast');
+        if (typeof Broadcast !== 'undefined') Broadcast.switchTab('summary');
+    },
+
+    // 自动：范围 = 未总结的集减去最新 keepRecent 集；一次调用、不预览直接保存、失败只提示不重试
+    async _autoSummarize(untilPlotId) {
+        await Utils.withLock('timelineSummary', async () => {
+            if (this._summaryPreviewData) return;
+            const scope = this._calcNextSummaryScope(untilPlotId);
+            if (!scope || !scope.plots.length) return;
+            Utils.showToast(I18n.t('t.summary_auto_start', { n: scope.plots.length }));
+            try {
+                const pd = await this._generateSummaryForScope(scope);
+                // 生成期间用户可能手动保存了重叠范围：已被覆盖就丢弃
+                const stillOpen = new Set(this._uncoveredPlotsForBudget().map(p => p.id));
+                if (!pd.coveredPlotIds.every(id => stillOpen.has(id))) return;
+                this._saveSummaryRecord(pd, pd.content);
+                this.renderPlotList();
+                if (typeof Broadcast !== 'undefined' && Broadcast.currentTab === 'summary' && Broadcast._initSummaryTab) Broadcast._initSummaryTab();
+                Utils.showToast(I18n.t('t.summary_auto_saved', { n: pd.coveredPlotIds.length }));
+            } catch (e) {
+                console.error('[Auto Summary Error]', e);
+                Utils.showToast(I18n.t('t.summary_auto_failed', '自动总结失败：') + e.message, 6000);
+            }
+        });
     },
 
     reGenerateSummary() {
@@ -627,22 +795,62 @@ Object.assign(Forum, {
     },
 
     _plotExtractSystemPrompt() {
+        // v2.281：summary 欄＝総結と同じ一話ブロック（タイトル行なし）。行頭ラベルは parseEpisodeBlocks が読むので中国語表記固定
         return `あなたは物語テキスト（アニメ・漫画・小説・チャットログなど）から各話の要約を抽出する専門家です。
+この要約はのちに原文の代わりとなり、ファンがこの作品について語るときに参照できる唯一の記録になります。原文のうち、あとで話題に上るものはここに残してください。
 
-以下のテキストから、各話/各章のタイトルとあらすじを抽出してJSON配列で出力してください。
+以下のテキストから、各話/各章のタイトルと要約を抽出してJSON配列で出力してください。
 
 ルール:
-- 各要素は { "episodeNumber": 数字, "title": "話タイトル", "summary": "あらすじ" } の形式
+- 各要素は { "episodeNumber": 数字, "title": "話タイトル", "summary": "要約" } の形式
 - 【最重要・言語】title と summary は必ず原文と同じ言語で書くこと。原文が中国語なら中国語、日本語なら日本語、英語なら英語。翻訳・言語変換は禁止（原文の細かいニュアンスが失われるため）
-- summary は 200 字以内。原文の具体的なディテール（固有名詞・印象的な台詞・転換点・小さな出来事・伏線）をできるだけ残すこと。捏造禁止
 - 元テキストに話番号がある場合はそれを使用。ない場合は連番
 - 出力はJSON配列のみ（説明文なし）
+- 【JSON】summary は複数行になる。文字列の中の改行は必ず \\n と書くこと（JSON 文字列の中に生の改行を入れない）
+
+summary の書式（タイトル行は書かない。上から順に、各行を改行で区切る）:
+一句话：この話をひと言で言うと何か
+あらすじ（一段落）
+・名场面・名台词：その場の画面と状況をひと言で —— 「原文の台詞」
+关键词：語／語／語
+- 行頭の「一句话：」「・名场面・名台词：」「关键词：」は、原文が何語であってもこの表記のまま書くこと（プログラムがこの印で行を読み分ける）
+- 「一句话：」の行は 30〜40 字で、この話が何の話かを言い切る
+- 名場面・名台詞の行は 0〜3 行。無い話では書かない
+
+あらすじ:
+- 長さは原文に合わせる：数千字ある話は 200〜400 字、短い話は 2〜3 文で足りる
+- 結果と転換点を書き、過程を一歩ずつなぞらない：戦い・謎解き・準備のような場面は、何を使ってどうなったかが分かれば十分
+- この話で何が起きたか、誰と誰の関係がどう変わったか、状況がどこへ向かったかを書く
+- 次のようなものは、その話でついでに触れられただけでも、具体的な名前や数をそのまま書き、「〜など」とひとまとめにしない：
+  · 名前のある脇役とその立場
+  · 名前のある物・食べ物・場所・技
+  · 登場人物どうしの約束・合図・形見
+  · 具体的な数字や年
+  · その話で片付かなかったこと：見つかったのに処理されていない弱み、見られたのに口に出されなかったこと、残った疑問
+- あらすじの中で会話や心の動きを言い換えるときは鉤括弧を使わず、台詞をこしらえない。捏造禁止
+
+名場面・名台詞:
+- 視聴者の目で選ぶ：この作品がずっと先まで進んだとき、見てきた人がこの話を思い出して、また話題にし、引用し、噛みしめるのはどの場面・どの一言か
+- 選ぶ価値があるのはたいてい：人物がふだん見せない顔を見せた瞬間、二人の関係がそこから変わった瞬間；一言で人物が立ち、最後まで覚えられる台詞；感情や状況がそこで頂点に達した場面；張りつめた中でふっと笑わせる一幕
+- 設定の説明や作戦の手順は、どれほど込み入っていても名場面に入れない
+- 淡々とした繋ぎの話で一行も書かないのは普通のこと。数合わせに普通の会話を入れない
+- 台詞は原文から一字一句そのまま写す：原文の言語のまま、翻訳しない、整えない、句読点も変えない
+- 一行に引くのは肝心の一、二文だけ。長い台詞は核心の文だけを抜き出す
+- 原文で地の文に隔てられた二つの台詞は「前の文」「後の文」と並べて書き、一文につなげず、原文にない字を足さない
+
+关键词:
+- この話に固有のものを挙げる：名前のある脇役、物、食べ物、場所、技、合図
+- 各語は原文に出てくる一番核になる短い呼び名で書き、修飾語は付けない
+- 日本の視聴者が使う日本語表記が原文と違うときは、後ろに全角括弧で添えて「原文の書き方（日本語表記）」とする。仮名と漢字のどちらもよく使われるなら括弧の中に読点で並べる。字形がまったく同じなら括弧は付けない
+- 前の話ですでに挙げていて、この話ではついでに出てくるだけのものは繰り返さない
+- ほぼ毎話出てくる主要人物は挙げない
+- 一話につき 3〜8 語、「／」で区切る
 
 例（原文が中国語の場合）:
-[{"episodeNumber":1,"title":"第1话 初遇","summary":"主人公在雨夜的车站捡到一把没有署名的伞……"},{"episodeNumber":2,"title":"第2话 约定","summary":"……"}]
+[{"episodeNumber":1,"title":"第1话 初遇","summary":"一句话：雨夜的车站里，主人公捡到一把没有署名的伞，引出了失主的线索。\\n主人公在末班车开走后的车站捡到一把伞……\\n・名场面・名台词：站台的灯一盏盏熄灭 —— 「这把伞，我会还给你的」\\n关键词：无名伞（名無しの傘）／末班车（終電）／站务员老周（駅員の周さん）"},{"episodeNumber":2,"title":"第2话 约定","summary":"一句话：……\\n……\\n关键词：……"}]
 
 例（原文が日本語の場合）:
-[{"episodeNumber":1,"title":"第1話 始まり","summary":"主人公が魔法学校に入学する。同級生のBと出会い……"},{"episodeNumber":2,"title":"第2話 試練","summary":"……"}]`;
+[{"episodeNumber":1,"title":"第1話 始まり","summary":"一句话：主人公が魔法学校に入学し、同級生Bと寮の同室になる。\\n主人公が魔法学校に入学する。同級生のBと出会い……\\n关键词：入学式／銀の鍵／旧校舎"},{"episodeNumber":2,"title":"第2話 試練","summary":"一句话：……\\n……\\n关键词：……"}]`;
     },
 
     // 分片 i（0 起）的用户消息：非首片带上一片尾巴，让被切开的半话能缝上、话号能接上
@@ -650,7 +858,7 @@ Object.assign(Forum, {
         if (total <= 1) return chunk;
         let head = `【分片 ${i + 1}/${total}】このテキストは長い原文の一部です。`;
         if (i > 0 && prevLast) {
-            head += `前の部分は第 ${prevLast.episodeNumber} 話「${prevLast.title || ''}」まで解析済みで、そのあらすじは次の通り：\n${prevLast.summary || ''}\n\nこの部分の冒頭がその話の続きであれば、同じ episodeNumber（${prevLast.episodeNumber}）を使い、前のあらすじと合わせた完成版のあらすじを出力すること。そうでなければ ${prevLast.episodeNumber + 1} から続けて番号を振る（原文に話番号があればそれを優先）。`;
+            head += `前の部分は第 ${prevLast.episodeNumber} 話「${prevLast.title || ''}」まで解析済みで、その summary は次の通り：\n${prevLast.summary || ''}\n\nこの部分の冒頭がその話の続きであれば、同じ episodeNumber（${prevLast.episodeNumber}）を使い、前の summary と合わせた完成版の summary を（同じ書式で）出力すること。そうでなければ ${prevLast.episodeNumber + 1} から続けて番号を振る（原文に話番号があればそれを優先）。`;
         } else if (i > 0) {
             head += `前の部分では話が検出されなかったため、1 から番号を振ること。`;
         }
@@ -777,12 +985,15 @@ Object.assign(Forum, {
 
         // Add to plotProgress (same as addPlotEntry logic)
         if (!AppState.data.broadcast.plotProgress) AppState.data.broadcast.plotProgress = [];
-        AppState.data.broadcast.plotProgress.push({
+        const draftPlot = {
             id: Utils.generateId(),
             title: draft.title,
             content: draft.summary,
             timestamp: Date.now()
-        });
+        };
+        // v2.281：内容真有「一句话/关键词」行才算总结格式（旧草稿照原文处理），总结时原样搬、不压第二遍
+        if (typeof TimelineSummary !== 'undefined' && TimelineSummary.isSummaryForm(draft.summary)) draftPlot.summaryForm = true;
+        AppState.data.broadcast.plotProgress.push(draftPlot);
 
         // Mark draft as published
         draft.isPublished = true;
@@ -840,6 +1051,7 @@ Object.assign(Forum, {
 
         // Show goods quick banner
         this._showGoodsQuickBanner();
+        this.checkTimelineBudget();
 
         // 日本同人圈自动生成 — pixiv 独立开关
         if (AppState.data.pixivData?.settings?.autoGenOnNewPlot) {
@@ -875,7 +1087,9 @@ Object.assign(Forum, {
 
         const newTitle = prompt(I18n.t('forum.draft_title_prompt', 'タイトル:'), draft.title);
         if (newTitle === null) return;
-        const newSummary = prompt(I18n.t('forum.draft_summary_prompt', 'あらすじ:'), draft.summary);
+        // 多行的总结格式草稿不走单行 prompt()（换行会被压平、行标记失效），只改标题；正文发布后在剧情里编辑
+        const _multiline = /\n/.test(draft.summary || '');
+        const newSummary = _multiline ? draft.summary : prompt(I18n.t('forum.draft_summary_prompt', 'あらすじ:'), draft.summary);
         if (newSummary === null) return;
 
         draft.title = newTitle.trim() || draft.title;

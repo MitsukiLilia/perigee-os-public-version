@@ -596,6 +596,7 @@
 .magazine-cover[data-type="charatalk"]{ background-image: linear-gradient(145deg, rgba(42,10,42,0.76) 0%, rgba(74,21,74,0.70) 40%, rgba(107,32,107,0.58) 100%), url(../assets/textures/magazine-cover-bg.webp); }
 .magazine-cover[data-type="chart"]    { background-image: linear-gradient(145deg, rgba(10,42,42,0.76) 0%, rgba(21,74,74,0.70) 40%, rgba(32,107,107,0.58) 100%), url(../assets/textures/magazine-cover-bg.webp); }
 .magazine-cover[data-type="roundup"]  { background: #3a4a5c; }
+.magazine-cover[data-type="recap"]    { background: #5a4632; }
 
 /* ========================================================
    Magazine — List card left color stripe

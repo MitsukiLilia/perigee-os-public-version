@@ -733,6 +733,12 @@
             <button class="broadcast-tab" data-tab="npc" onclick="Broadcast.switchTab('npc')" data-i18n="bc.tab_npc">角色</button>
             <button class="broadcast-tab" data-tab="summary" onclick="Broadcast.switchTab('summary')" data-i18n="bc.tab_summary">总结</button>
         </div>
+        <!-- v2.281 时间线 token 细条：各 tab 常驻，点开是总结设置（文字由 Broadcast.refreshTokenStrip 填） -->
+        <button type="button" id="broadcastTokenStrip" class="bc-token-strip" onclick="Broadcast.openSummarySettings()">
+            <span id="bcTokenMain" class="bc-token-main"></span>
+            <span id="bcTokenSub" class="bc-token-sub"></span>
+            <svg class="bc-token-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        </button>
         <div class="settings-scroll">
             <!-- 世界 -->
             <div class="broadcast-tab-panel active" data-tab="world">
@@ -4721,6 +4727,36 @@
         </div>
     </div>
 
+    <!-- v2.281 时间线总结设置（放送局 token 细条点开） -->
+    <div id="summarySettingsModal" class="modal-overlay">
+        <div class="modal-window">
+            <h3 data-i18n="bc.sumcfg_title">时间线与总结设置</h3>
+            <label for="sumCfgThreshold" style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:5px;" data-i18n="bc.sumcfg_threshold">时间线上限（估算 token）</label>
+            <input type="number" id="sumCfgThreshold" min="1000" step="1000" inputmode="numeric" style="width:100%; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px;">
+                <label for="sumCfgAuto" style="margin:0; font-size:14px;" data-i18n="bc.sumcfg_auto">超过上限时自动总结</label>
+                <label class="wb-toggle" style="margin:0; flex-shrink:0;">
+                    <input type="checkbox" id="sumCfgAuto">
+                    <span class="wb-toggle-slider"></span>
+                </label>
+            </div>
+            <label for="sumCfgKeep" style="font-size:12px; color:var(--text-secondary); display:block; margin-bottom:5px;" data-i18n="bc.sumcfg_keep">保留最新几集不总结</label>
+            <input type="number" id="sumCfgKeep" min="0" step="1" inputmode="numeric" style="width:100%; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px;">
+                <label for="sumCfgMagazine" style="margin:0; font-size:14px;" data-i18n="bc.sumcfg_magazine">总结后出杂志回顾特集</label>
+                <label class="wb-toggle" style="margin:0; flex-shrink:0;">
+                    <input type="checkbox" id="sumCfgMagazine">
+                    <span class="wb-toggle-slider"></span>
+                </label>
+            </div>
+            <p style="font-size:12px; color:var(--text-secondary); margin:0 0 4px;" data-i18n="bc.sumcfg_note">估算值，不含世界书和系统提示词。</p>
+            <div class="modal-actions">
+                <button class="glass-btn" onclick="Broadcast.closeSummarySettings()" data-i18n="btn.cancel">取消</button>
+                <button class="glass-btn primary" onclick="Broadcast.saveSummarySettings()" data-i18n="btn.save">保存</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 官方情报录入弹窗 -->
     <div id="officialInfoModal" class="modal-overlay">
         <div class="modal-window">
@@ -5036,6 +5072,7 @@
     <script src="js/fortune.js"></script>
     <script src="js/tarot.js"></script>
     <script src="js/anniversary.js"></script>
+    <script src="js/timeline-summary.js"></script>
     <script src="js/world-context.js"></script>
     <script src="js/forum.js"></script>
     <script src="js/forum-generate.js"></script>

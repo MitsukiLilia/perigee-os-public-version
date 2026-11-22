@@ -734,6 +734,12 @@ ${items}
         await this._sendVoiceToSpace(blob, mimeType, duration);
     },
 
+    // 续聊类生成的扫描文本（标题+已有发言），交给 WorldContext 触发更早集
+    _spaceScan(space) {
+        if (typeof Forum === 'undefined' || !Forum._scanOpts || !space) return undefined;
+        return Forum._scanOpts([space.title], (space.messages || []).map(m => m && m.content));
+    },
+
     async _sendVoiceToSpace(blob, mimeType, duration) {
         const t = this._ensureData();
         const space = (t.spaces || []).find(s => s.id === this.currentSpaceId);
@@ -780,7 +786,7 @@ ${items}
                 .map(id => { const n = this._getNpc(id); return n ? { id, name: n.name || n.role, role: n.role || '', persona: Utils.PROMPTS.npcPersonaOneLine(n) } : null; })
                 .filter(Boolean);
             const speakerPersonaSection = this._buildSpeakerPersonaSection(otherSpeakers.map(s => ({ name: s.name, persona: s.persona })));
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._spaceScan(space)) : (AppState.data.broadcast.worldSetting || '');
             const recentCtx = (space.messages || []).slice(-7, -1).map(m => `${m.speakerName}: ${m.content}`).join('\n');
 
             const systemPrompt = `あなたは日本語Xスペース（ライブ音声会話）のシミュレーターです。
@@ -1073,7 +1079,7 @@ ELAPSED: [+HH:MM:SS]`;
         if (btn) { btn.disabled = true; btn.textContent = I18n.t('tw.space_loading_more', '読み込み中…'); }
         try {
             const npcs = AppState.data.broadcast.officialNpcs || [];
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._spaceScan(space)) : (AppState.data.broadcast.worldSetting || '');
             const speakerNames = space.speakerNpcIds.map(id => { const n = npcs.find(x => x.id === id); return n ? (n.name || n.role) : id; });
             const speakerPersonaSection = this._buildSpeakerPersonaSection(space.speakerNpcIds.map(id => { const n = npcs.find(x => x.id === id); return n ? { name: n.name || n.role, persona: Utils.PROMPTS.npcPersonaOneLine(n) } : null; }));
             const existingMsgs = (space.messages || []).slice(-6).map(m => `${m.speakerName} [${m.elapsed}]: ${m.content}`).join('\n');

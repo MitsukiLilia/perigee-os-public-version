@@ -544,7 +544,7 @@ ${lines}
         if (!tweet) return;
 
         const forumData = AppState.data.forumData || {};
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
         const identity = this._getActiveIdentity();
 
         const accountDesc = identity.type === 'personal' ? 'ファンアカウント' : '公式アニメアカウント';

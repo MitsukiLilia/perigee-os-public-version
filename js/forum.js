@@ -805,9 +805,21 @@ const Forum = {
     // 56 处外部调用方零改动；新代码请直接调 WorldContext.get()。
     // v2.198.0 防御：world-context.js 单独加载失败时（首访无 SW+网络抖动）退化为纯 worldSetting
     //（与各调用方 guard 的 fallback 口径一致），不让 ReferenceError 炸掉未包 try 的生成链路。
-    getWorldContext() {
-        if (typeof WorldContext !== 'undefined') return WorldContext.get();
+    getWorldContext(opts) {
+        if (typeof WorldContext !== 'undefined') return WorldContext.get(opts);
         return AppState.data.broadcast.worldSetting || '';
+    },
+
+    // 回帖类生成的扫描文本：head（标题/正文，留前 2000 字）+ posts（已有楼层/用户输入，留最近的），合计 ≤8000
+    _scanOpts(head, posts) {
+        const h = (head || []).filter(Boolean).join('\n').slice(0, 2000);
+        const p = (posts || []).filter(Boolean).join('\n');
+        const room = 8000 - h.length;
+        return { scan: h + '\n' + (p.length > room ? p.slice(-room) : p) };
+    },
+    _threadScan(thread) {
+        const st = s => this.stripTranslationTags(s || '');
+        return this._scanOpts([st(thread.title), st(thread.content)], (thread.replies || []).map(r => st(r && r.content)));
     },
 
     // ── 传说 NPC 系统 ──────────────────────────────────────────────────────────

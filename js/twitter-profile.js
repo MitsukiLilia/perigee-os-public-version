@@ -1250,7 +1250,7 @@ ${fan.leakProne ? '- このキャラクターは情報共有欲が強く、内�
         if (!tweet) return;
 
         const forumData = AppState.data.forumData || {};
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
 
         const systemPrompt = `あなたはアニメ作品の日本語Twitter引用ツイート（QT）をシミュレーションしています。
 公式ツイートに反応するファン、メディアアカウント、業界関係者からのリアルなQTを生成してください。

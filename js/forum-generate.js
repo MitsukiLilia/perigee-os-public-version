@@ -607,7 +607,7 @@ ${this.getLegendNpcContext()} `;
             return await this._loadMoreJikkyouReplies(thread, btn);
         }
 
-            const context = this.getWorldContext();
+            const context = this.getWorldContext(this._threadScan(thread));
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
 
@@ -817,7 +817,7 @@ ${existingContent}
     // ===== 安価スレ専用：OP楼+安価楼を抽出して続きを生成 =====
     async _loadMoreAnchorReplies(thread, btn) {
         try {
-            const context = this.getWorldContext();
+            const context = this.getWorldContext(this._threadScan(thread));
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
 
@@ -930,7 +930,7 @@ ${Utils.PROMPTS.infoAccessRule('forum')}
     // ===== 黒スレ専用：粉丝和黑子混战续集 =====
     async _loadMoreAntiReplies(thread, btn) {
         try {
-            const context = this.getWorldContext();
+            const context = this.getWorldContext(this._threadScan(thread));
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
 
@@ -1025,7 +1025,7 @@ ${existingContent}
     // ===== 実況スレ専用：短文連投リアタイ反応 =====
     async _loadMoreJikkyouReplies(thread, btn) {
         try {
-            const context = this.getWorldContext();
+            const context = this.getWorldContext(this._threadScan(thread));
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
             const legendContext = this.getLegendNpcContext();
@@ -1126,7 +1126,7 @@ CONTENT:
         });
 
         try {
-            const context = this.getWorldContext();
+            const context = this.getWorldContext(this._threadScan(thread));
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
 
