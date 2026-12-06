@@ -193,7 +193,7 @@ const Weibo = {
         `;
 
         const empty = sub === 'follow' && list.length === 0
-            ? `<div class="wb-home-empty"><span>${I18n.t('weibo.home_empty_follow', '刷光了，去看看更多热门内容吧 →')}</span></div>`
+            ? `<div class="wb-home-empty wb-home-empty-link" id="wbHomeEmptyLink"><span>${I18n.t('weibo.home_empty_follow', '刷光了，去看看更多热门内容吧 →')}</span></div>`
             : '';
 
         const cards = list.map(p => this._renderPostCard(p)).join('');
@@ -206,7 +206,16 @@ const Weibo = {
                 this.renderHome();
             };
         });
+        // 空状态提示条 → 发现页「热门」
+        const emptyLink = document.getElementById('wbHomeEmptyLink');
+        if (emptyLink) emptyLink.onclick = () => this._openDiscoverSub('popular');
         this._bindCardActions(screen);
+    },
+
+    // 跳到发现页的某个子标签（首页空状态、榜单、超话社区入口共用）
+    _openDiscoverSub(sub) {
+        this._discoverSubTab = sub;
+        this.switchTab('discover');
     },
 
     _getFollowedNpcIds() {
@@ -232,15 +241,17 @@ const Weibo = {
         const stats = post.stats || { likes: 0, comments: 0, reposts: 0 };
 
         const followBtnHtml = (post.npcId && !this._isFollowed(post.npcId))
-            ? `<button class="wb-follow-btn" data-npc-id="${post.npcId}">${I18n.t('weibo.btn_follow', '关注')}</button>`
+            ? `<button class="wb-follow-btn" data-npc-id="${this._escapeHtml(post.npcId)}">${I18n.t('weibo.btn_follow', '关注')}</button>`
             : '';
+        // 名册里对得上的 NPC：头像和名字可点进 TA 的主页
+        const npcAttr = this._npcLinkAttr(post.npcId);
 
         return `
-            <div class="wb-post-card" data-post-id="${post.id}" data-type="${post.type}">
+            <div class="wb-post-card" data-post-id="${this._escapeHtml(post.id)}" data-type="${this._escapeHtml(post.type || '')}">
                 <div class="wb-post-head">
-                    <div class="wb-avatar" style="background:${account.avatarColor || '#888'}">${(account.avatarLetter || account.name || '?')[0]}</div>
+                    <div class="wb-avatar${npcAttr ? ' wb-npc-link' : ''}"${npcAttr} style="background:${account.avatarColor || '#888'}">${this._escapeHtml((account.avatarLetter || account.name || '?')[0])}</div>
                     <div class="wb-post-meta">
-                        <div class="wb-post-name">${this._escapeHtml(account.name)} ${verifiedBadge}</div>
+                        <div class="wb-post-name"><span class="${npcAttr ? 'wb-npc-link' : ''}"${npcAttr}>${this._escapeHtml(account.name)}</span> ${verifiedBadge}</div>
                         <div class="wb-post-sub">${time} · ${this._escapeHtml(sourceText)}</div>
                     </div>
                     ${followBtnHtml}
@@ -313,6 +324,17 @@ const Weibo = {
         return this._getFollowedNpcIds().includes(npcId);
     },
 
+    // 名册（wd.fanFriends）里的 NPC；随机昵称的评论者、搜索结果的虚拟作者都对不上
+    _rosterNpc(npcId) {
+        if (!npcId) return null;
+        return (AppState.data.weiboData?.fanFriends || []).find(f => f.id === npcId) || null;
+    },
+
+    // 可点进 NPC 主页的属性串（对不上名册返回空串）
+    _npcLinkAttr(npcId) {
+        return this._rosterNpc(npcId) ? ` data-npc-link="${this._escapeHtml(npcId)}"` : '';
+    },
+
     _typeBadge(type) {
         // 微博平台无 type badge — 真实代购 / 拼团靠作品 tag (#作品名#) 宣传、不靠平台徽章
         // 情报 / 拼团 / 代购都由内容前缀 / hashtag 自然区分、保留函数空壳兼容老调用点
@@ -320,17 +342,20 @@ const Weibo = {
     },
 
     _renderPostBody(post) {
-        let content = this._escapeHtml(post.content || '');
-        content = content.replace(/#([^#\n]+)#/g, '<span class="wb-topic-link">#$1#</span>');
-        content = content.replace(/@(\S+)/g, '<span class="wb-mention">@$1</span>');
+        // 先在原文上切出 #话题#、再分段转义（先转义再找 # 会把单引号的 &#39; 误当话题开头）
+        const content = String(post.content || '').split(/(#[^#\n]+#)/g).map((seg, i) => {
+            if (i % 2) return `<span class="wb-topic-link" data-topic="${this._escapeHtml(seg.slice(1, -1))}">${this._escapeHtml(seg)}</span>`;
+            return this._escapeHtml(seg).replace(/@(\S+)/g, '<span class="wb-mention">@$1</span>');
+        }).join('');
 
         let extras = '';
         if (post.type === 'long' && post.longContent) {
-            // v2.73.0 lofter 联动：if linkedLofterArticleId 有值、点击跳 lofter 详情
-            const lofterSlug = post.linkedLofterArticleId
-                ? ` data-lofter-id="${post.linkedLofterArticleId}"`
-                : '';
-            extras += `<div class="wb-long-link"${lofterSlug}><span>${I18n.t('weibo.long_full_text', '全文')} →</span> <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> <span>${I18n.t('weibo.long_web_link', '网页链接')}</span></div>`;
+            // v2.73.0 lofter 联动：关联的 lofter 文章还在 → 渲染「全文」行、点击跳 lofter 详情
+            // 没有关联文章（或文章已不存在）就不渲染这一行，避免出现点了没去处的链接
+            const lofterId = post.linkedLofterArticleId;
+            const lofterOk = lofterId && typeof Lofter !== 'undefined'
+                && (AppState.data.lofterData?.articles || []).some(a => a.id === lofterId);
+            if (lofterOk) extras += `<div class="wb-long-link" data-lofter-id="${this._escapeHtml(lofterId)}"><span>${I18n.t('weibo.long_full_text', '全文')} →</span> <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> <span>${I18n.t('weibo.long_web_link', '网页链接')}</span></div>`;
         }
         if (post.type === 'image' && post.images?.length) {
             const grid = post.images.slice(0, 9).map(_ => '<div class="wb-img-placeholder"></div>').join('');
@@ -396,21 +421,18 @@ const Weibo = {
         scope.querySelectorAll('.wb-long-link').forEach(el => {
             el.onclick = (e) => {
                 e.stopPropagation();
-                // v2.73.0 lofter 联动：data-lofter-id 有值 → 真跳 lofter 详情；否则 toast 占位
+                // v2.73.0 lofter 联动：跳 lofter 详情（无关联文章时这一行不会渲染）
                 const lofterId = el.dataset.lofterId;
-                if (lofterId && typeof Lofter !== 'undefined') {
-                    Navigation.goTo('lofter');
-                    setTimeout(() => Lofter.openArticleDetail(lofterId), 100);
-                } else {
-                    Utils.showToast(I18n.t('weibo.toast_lofter_coming_soon', 'lofter 模块即将上线、敬请期待'));
-                }
+                if (!lofterId || typeof Lofter === 'undefined') return;
+                Navigation.goTo('lofter');
+                setTimeout(() => Lofter.openArticleDetail(lofterId), 100);
             };
         });
         // 卡片本体点击 → 进详情页（act / follow / long-link 按钮已 stopPropagation 不会触发）
         scope.querySelectorAll('.wb-post-card').forEach(card => {
             card.onclick = (e) => {
                 // 兜底：万一某个内部 a/button 没 stopPropagation、跳过
-                if (e.target.closest('button, a, .wb-topic-link')) return;
+                if (e.target.closest('button, a, .wb-topic-link, .wb-npc-link')) return;
                 const postId = card.dataset.postId;
                 if (postId) this.openPostDetail(postId);
             };
@@ -424,11 +446,13 @@ const Weibo = {
                 if (postId) this.openPostDetail(postId);
             };
         });
-        // v2.178.0 修 3-3：转发按钮之前跟评论合并绑定、误导成"跳详情"——单独拆出、仿真占位 toast
+        // 转发：打开发微博页、带着被转的这条（转发不触发 NPC 互动、不调模型）
         scope.querySelectorAll('.wb-act-repost').forEach(btn => {
             btn.onclick = (e) => {
                 e.stopPropagation();
-                Utils.showToast(I18n.t('weibo.toast_repost_placeholder', '仿真按钮、转发功能暂未开放'));
+                const card = e.target.closest('.wb-post-card');
+                const postId = card?.dataset.postId;
+                if (postId) this.openComposer(null, { repostOf: postId });
             };
         });
         // v2.181.0 修：分享图标此前完全没绑定、点击静默无反应，补上跟转发一致的诚实仿真占位 toast
@@ -438,6 +462,43 @@ const Weibo = {
                 Utils.showToast(I18n.t('weibo.toast_share_placeholder', '仿真按钮、分享功能暂未开放'));
             };
         });
+        this._bindInlineLinks(scope);
+    },
+
+    // 正文里的 #话题# → 对应超话；名册 NPC 的头像／名字 → NPC 主页（卡片、详情页、评论区共用）
+    _bindInlineLinks(scope) {
+        if (!scope) return;
+        scope.querySelectorAll('.wb-topic-link').forEach(el => {
+            el.onclick = (e) => {
+                e.stopPropagation();
+                this._openTopicByTag(el.dataset.topic);
+            };
+        });
+        scope.querySelectorAll('.wb-npc-link').forEach(el => {
+            el.onclick = (e) => {
+                e.stopPropagation();
+                this.openNpcProfile(el.dataset.npcLink);
+            };
+        });
+    },
+
+    // 话题文字 → 超话：认超话名、超话 id、去掉书名号后的名字（与 _postInTopic 同口径）
+    _findTopicByTag(tag) {
+        const t = String(tag || '').trim();
+        if (!t) return null;
+        const key = this._topicKey(t);
+        return (AppState.data.weiboData?.topics || []).find(tp =>
+            tp.name === t || tp.id === t || (!!key && this._topicKey(tp.name) === key)
+        ) || null;
+    },
+
+    _openTopicByTag(tag) {
+        const topic = this._findTopicByTag(tag);
+        if (!topic) {
+            Utils.showToast(I18n.t('weibo.topic_not_found', '还没有这个超话'));
+            return;
+        }
+        this.openTopic(topic.id);
     },
 
     // ========== 微博详情页（仿真真微博点开博文看完整内容 + 评论）==========
@@ -458,20 +519,30 @@ const Weibo = {
 
         const author = this._getPostAuthor(post);
         if (!author) return;
+        this._detailPostId = postId;
+
+        // 浏览记录：只记存档里的微博（搜索结果没点赞／评论前是临时的、不进记录）
+        if (!isSearchResult) this._recordBrowse(postId);
 
         const time = this._formatTime(post.createdAt);
         const verifiedBadge = (author.verified || author.isVerified) ? '<span class="wb-v-badge">V</span>' : '';
         const body = this._renderPostBody(post);
         const stats = post.stats || { likes: 0, comments: 0, reposts: 0 };
 
-        // 评论数据：① post.replies（批量生成时附带、含 likes 字段）② notifications.comments 里 postId 关联的（NPC 反应触发、likes 随机派生）
+        // 评论赞数理顺：没存过赞数的评论在第一次显示时定一个数并写回数据，之后固定
+        if (this._fillMissingCommentLikes(post) && !isSearchResult) Utils.saveData();
+        const likedCommentIds = new Set(wd.myLikedCommentIds || []);
+
+        // 评论数据：① post.replies（批量生成时附带、用户自己的评论和博主回复也在这里）② notifications.comments 里 postId 关联的（NPC 反应触发）
         const inlineReplies = (post.replies || []).map(r => ({
             id: r.id,
             fromNpcId: r.npcId,
+            accountId: r.accountId || null,
             author: r.author,
             content: r.content,
             createdAt: r.createdAt || post.createdAt,
             likes: r.likes || 0,
+            liked: likedCommentIds.has(r.id),
             replyToCommentId: r.replyToCommentId || null,
             isOpReply: !!r.isOpReply,
             source: 'inline'
@@ -483,16 +554,19 @@ const Weibo = {
                 fromNpcId: c.fromNpcId,
                 content: c.content,
                 createdAt: c.createdAt,
-                likes: c.likes !== undefined ? c.likes : Math.floor(Math.random() * 8),
+                likes: c.likes || 0,
+                liked: likedCommentIds.has(c.id),
                 replyToCommentId: c.replyToCommentId || null,
                 isOpReply: !!c.isOpReply,
                 source: 'reaction'
             }));
         // v2.73.10: 按 (fromNpcId, content) 去重 — 同 NPC 在 inlineReply 和 reactionComment 都产生同款评论时（边缘情况）不重复显示
+        // 只对有 NPC 身份的评论去重：路人评论 npcId 为空，两个路人都写「蹲」是两条不同的评论，不能藏掉
         const all = [...inlineReplies, ...reactionComments];
         const seen = new Set();
         const dedupedAll = all.filter(c => {
-            const key = `${c.fromNpcId || ''}|${(c.content || '').slice(0, 40)}`;
+            if (!c.fromNpcId) return true;
+            const key = `${c.fromNpcId}|${(c.content || '').slice(0, 40)}`;
             if (seen.has(key)) return false;
             seen.add(key);
             return true;
@@ -504,8 +578,10 @@ const Weibo = {
         const totalCommentCount = dedupedAll.length;
 
         const followBtn = (post.npcId && !this._isFollowed(post.npcId))
-            ? `<button class="wb-follow-btn" data-npc-id="${post.npcId}">${I18n.t('weibo.btn_follow', '关注')}</button>`
+            ? `<button class="wb-follow-btn" data-npc-id="${this._escapeHtml(post.npcId)}">${I18n.t('weibo.btn_follow', '关注')}</button>`
             : '';
+        const npcAttr = this._npcLinkAttr(post.npcId);
+        const sending = Utils.isLocked(this._commentLockKey(postId));
 
         const inner = `
             <div class="wb-modal-bar">
@@ -515,9 +591,9 @@ const Weibo = {
             </div>
             <div class="wb-modal-body wb-detail-body">
                 <div class="wb-detail-head">
-                    <div class="wb-avatar wb-avatar-lg" style="background:${author.avatarColor || '#888'}">${(author.avatarLetter || author.name || '?')[0]}</div>
+                    <div class="wb-avatar wb-avatar-lg${npcAttr ? ' wb-npc-link' : ''}"${npcAttr} style="background:${author.avatarColor || '#888'}">${this._escapeHtml((author.avatarLetter || author.name || '?')[0])}</div>
                     <div class="wb-detail-meta">
-                        <div class="wb-detail-name">${this._escapeHtml(author.name)} ${verifiedBadge}</div>
+                        <div class="wb-detail-name"><span class="${npcAttr ? 'wb-npc-link' : ''}"${npcAttr}>${this._escapeHtml(author.name)}</span> ${verifiedBadge}</div>
                         <div class="wb-detail-sub">${time}</div>
                     </div>
                     ${followBtn}
@@ -541,6 +617,10 @@ const Weibo = {
                         <button class="wb-detail-more-btn" id="wbDetailMoreCommentsBtn">${I18n.t('weibo.detail_more_comments', '＋ 加载更多评论')}</button>
                     </div>
                 </div>
+            </div>
+            <div class="wb-dm-thread-input-bar wb-detail-comment-bar">
+                <input type="text" id="wbDetailCommentInput" class="wb-dm-thread-input" placeholder="${I18n.t('weibo.detail_comment_placeholder', '写评论...')}" maxlength="300">
+                <button class="wb-dm-thread-send" id="wbDetailCommentSend"${sending ? ' disabled' : ''}>${I18n.t('weibo.detail_comment_send', '发送')}</button>
             </div>
         `;
 
@@ -567,17 +647,26 @@ const Weibo = {
         });
         const moreBtn = document.getElementById('wbDetailMoreCommentsBtn');
         if (moreBtn) moreBtn.onclick = () => this._generateMoreCommentsForPost(postId, sortBy);
+        this._bindInlineLinks(node);
+        node.querySelectorAll('.wb-comment-like-btn').forEach(btn => {
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                this._toggleCommentLike(postId, btn.dataset.commentId, btn);
+            };
+        });
+        const cInput = document.getElementById('wbDetailCommentInput');
+        const cSend = document.getElementById('wbDetailCommentSend');
+        const doSend = () => this._submitUserComment(postId, sortBy);
+        if (cSend) cSend.onclick = doSend;
+        if (cInput) cInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); doSend(); } };
         node.querySelectorAll('.wb-long-link').forEach(el => {
             el.onclick = () => {
-                // v2.73.0 lofter 联动：data-lofter-id 有值 → 真跳；否则 toast 占位
+                // v2.73.0 lofter 联动：跳 lofter 详情（无关联文章时这一行不会渲染）
                 const lofterId = el.dataset.lofterId;
-                if (lofterId && typeof Lofter !== 'undefined') {
-                    this._closeSubScreen('wbPostDetailSubScreen');
-                    Navigation.goTo('lofter');
-                    setTimeout(() => Lofter.openArticleDetail(lofterId), 100);
-                } else {
-                    Utils.showToast(I18n.t('weibo.toast_lofter_coming_soon', 'lofter 模块即将上线、敬请期待'));
-                }
+                if (!lofterId || typeof Lofter === 'undefined') return;
+                this._closeSubScreen('wbPostDetailSubScreen');
+                Navigation.goTo('lofter');
+                setTimeout(() => Lofter.openArticleDetail(lofterId), 100);
             };
         });
 
@@ -647,33 +736,217 @@ const Weibo = {
     },
 
     _renderCommentRow(comment, depth = 0) {
-        const fan = comment.fromNpcId
-            ? (AppState.data.weiboData?.fanFriends || []).find(f => f.id === comment.fromNpcId)
-            : null;
-        // 优先级：fanFriend → comment.author（批量 inline reply 自带的随机昵称）→ 已注销
-        const name = fan?.name || comment.author || I18n.t('weibo.comment_unknown_user', '已注销用户');
-        const colorBg = fan?.avatarColor || this._colorFromString(name);
+        const fan = this._rosterNpc(comment.fromNpcId);
+        // 用户自己写的评论：按账号显示（个人账号 / 官方账号都能对上）
+        const acc = !fan && comment.accountId ? this._getPostAuthor({ accountId: comment.accountId }) : null;
+        // 优先级：fanFriend → 用户账号 → comment.author（批量 inline reply 自带的随机昵称）→ 已注销
+        const name = fan?.name || acc?.name || comment.author || I18n.t('weibo.comment_unknown_user', '已注销用户');
+        const colorBg = fan?.avatarColor || acc?.avatarColor || this._colorFromString(name);
         const time = this._formatTime(comment.createdAt);
         const likes = comment.likes || 0;
-        const likesHtml = likes > 0
-            ? `<span class="wb-comment-likes"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg> ${likes}</span>`
-            : '';
+        const likeBtn = `<button class="wb-comment-like-btn${comment.liked ? ' wb-comment-liked' : ''}" data-comment-id="${this._escapeHtml(comment.id)}" aria-label="like"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg><span class="wb-comment-like-num">${likes > 0 ? likes : ''}</span></button>`;
         const opBadge = comment.isOpReply
             ? `<span class="wb-comment-op-badge">${I18n.t('weibo.comment_op_badge', '博主')}</span>`
             : '';
+        // 只有对得上名册的 NPC 可点进主页
+        const npcAttr = fan ? this._npcLinkAttr(fan.id) : '';
         return `
             <div class="wb-comment-row" data-depth="${depth}">
-                <div class="wb-avatar wb-avatar-sm" style="background:${colorBg}">${(name || '?')[0]}</div>
+                <div class="wb-avatar wb-avatar-sm${npcAttr ? ' wb-npc-link' : ''}"${npcAttr} style="background:${colorBg}">${this._escapeHtml((name || '?')[0])}</div>
                 <div class="wb-comment-content">
-                    <div class="wb-comment-name">${this._escapeHtml(name)} ${opBadge}</div>
+                    <div class="wb-comment-name"><span class="${npcAttr ? 'wb-npc-link' : ''}"${npcAttr}>${this._escapeHtml(name)}</span> ${opBadge}</div>
                     <div class="wb-comment-text">${this._escapeHtml(comment.content)}</div>
                     <div class="wb-comment-foot">
                         <span class="wb-comment-time">${time}</span>
-                        ${likesHtml}
+                        ${likeBtn}
                     </div>
                 </div>
             </div>
         `;
+    },
+
+    // 没存过赞数的评论（老数据）：第一次显示时定一个数写回。返回是否改了数据
+    _fillMissingCommentLikes(post) {
+        if (!post) return false;
+        let changed = false;
+        (post.replies || []).forEach(r => {
+            if (r && typeof r.likes !== 'number') { r.likes = this._stableSmallInt(r.id || r.content, 8); changed = true; }
+        });
+        (AppState.data.weiboData?.notifications?.comments || []).forEach(c => {
+            if (c && c.postId === post.id && typeof c.likes !== 'number') { c.likes = this._stableSmallInt(c.id, 8); changed = true; }
+        });
+        return changed;
+    },
+
+    // 按 id 找评论：先看博文自带的 replies、再看 NPC 反应评论（notifications.comments）
+    _findComment(post, commentId) {
+        if (!post || !commentId) return null;
+        const inline = (post.replies || []).find(r => r.id === commentId);
+        if (inline) return inline;
+        return (AppState.data.weiboData?.notifications?.comments || []).find(c => c.id === commentId && c.postId === post.id) || null;
+    },
+
+    // 评论点赞：数字 ±1、状态记在 wd.myLikedCommentIds；按钮就地更新、不重画整页
+    _toggleCommentLike(postId, commentId, btnEl = null) {
+        const wd = AppState.data.weiboData;
+        if (!wd || !commentId) return;
+        // 搜索结果里的博文先存进存档（同点赞微博的做法）
+        const post = this._ensurePostStored(postId);
+        const comment = this._findComment(post, commentId);
+        if (!comment) return;
+        if (!Array.isArray(wd.myLikedCommentIds)) wd.myLikedCommentIds = [];
+        if (typeof comment.likes !== 'number') comment.likes = 0;
+        const idx = wd.myLikedCommentIds.indexOf(commentId);
+        const nowLiked = idx < 0;
+        if (nowLiked) { wd.myLikedCommentIds.push(commentId); comment.likes++; }
+        else { wd.myLikedCommentIds.splice(idx, 1); comment.likes = Math.max(0, comment.likes - 1); }
+        Utils.saveData();
+        if (btnEl) {
+            btnEl.classList.toggle('wb-comment-liked', nowLiked);
+            const num = btnEl.querySelector('.wb-comment-like-num');
+            if (num) num.textContent = comment.likes > 0 ? String(comment.likes) : '';
+        }
+        return nowLiked;
+    },
+
+    // 搜索结果是临时数据：要点赞／评论／转发时搬进 wd.posts（带 _fromSearch、不进首页流）。返回存档里的那条
+    _ensurePostStored(postId) {
+        const wd = AppState.data.weiboData;
+        if (!wd) return null;
+        wd.posts = wd.posts || [];
+        const stored = wd.posts.find(p => p.id === postId);
+        if (stored) return stored;
+        const sr = (this._searchResults || []).find(p => p.id === postId);
+        if (!sr) return null;
+        const post = Object.assign({}, sr, { _fromSearch: true, replies: sr.replies || [] });
+        wd.posts.push(post);
+        // 临时池里换成同一个对象，之后的改动两边一致
+        const i = this._searchResults.indexOf(sr);
+        if (i >= 0) this._searchResults[i] = post;
+        return post;
+    },
+
+    _commentLockKey(postId) {
+        return 'weibo-comment-' + postId;
+    },
+
+    // 写评论：用户的评论先落到 post.replies；不是用户自己的博时、博主回一句（只在这里调 1 次模型）
+    async _submitUserComment(postId, sortBy = 'hot') {
+        const input = document.getElementById('wbDetailCommentInput');
+        const text = (input?.value || '').trim();
+        if (!text) return;
+        const lockKey = this._commentLockKey(postId);
+        if (Utils.isLocked(lockKey)) {
+            Utils.showToast(I18n.t('weibo.comment_sending', '博主正在回复、请稍候'));
+            return;
+        }
+        const wd = AppState.data.weiboData;
+        const post = this._ensurePostStored(postId);
+        const acc = this._getCurrentAccount();
+        if (!post || !acc) return;
+        const isUserPost = this._isUserPost(post);
+        // 当前账号就是这条博的作者（比如切到 NPC 账号评论自己）也不让 AI 代回
+        const selfAuthored = isUserPost || (post.npcId && post.npcId === acc.id) || (post.accountId && post.accountId === acc.id);
+
+        const mine = {
+            id: 'cm_' + this._uuid(),
+            npcId: null,
+            accountId: acc.id,
+            author: acc.name,
+            content: text,
+            createdAt: Date.now(),
+            likes: 0,
+            replyToCommentId: null,
+            isOpReply: false,
+            isMine: true
+        };
+        post.replies = post.replies || [];
+        post.replies.push(mine);
+        post.stats = post.stats || { likes: 0, comments: 0, reposts: 0 };
+        post.stats.comments = (post.stats.comments || 0) + 1;
+        Utils.saveData();
+        if (input) input.value = '';
+
+        if (selfAuthored) {
+            this._rerenderDetailIfOpen(postId, sortBy);
+            return { mine, reply: null };
+        }
+
+        let reply = null;
+        await Utils.withLock(lockKey, async () => {
+            this._rerenderDetailIfOpen(postId, sortBy);   // 发送键置灰
+            let text2 = null;
+            try {
+                text2 = await this._generateOpReply(post, mine.content);
+            } catch (e) {
+                console.warn('[Weibo op reply]', e);
+            }
+            if (!text2) {
+                Utils.showToast(I18n.t('weibo.comment_reply_failed', '博主暂时没有回复'));
+                return;
+            }
+            const author = this._getPostAuthor(post);
+            reply = {
+                id: 'cm_' + this._uuid(),
+                npcId: post.npcId || null,
+                author: author?.name || '',
+                content: text2,
+                createdAt: Date.now(),
+                likes: 0,
+                replyToCommentId: mine.id,
+                isOpReply: true
+            };
+            post.replies.push(reply);
+            post.stats.comments = (post.stats.comments || 0) + 1;
+            Utils.saveData();
+        });
+        this._rerenderDetailIfOpen(postId, sortBy);
+        return { mine, reply };
+    },
+
+    // 博主回复用户评论的提示词：短、中性口径
+    async _generateOpReply(post, userText) {
+        const author = this._getPostAuthor(post);
+        const name = author?.name || '博主';
+        const npc = this._rosterNpc(post.npcId);
+        const tags = npc && Array.isArray(npc.contentTags) ? npc.contentTags : [];
+        const who = npc
+            ? `你是中国微博用户「${npc.name}」(@${npc.handle})、type=${npc.type || 'daily_fan'}、简介：${npc.bio || ''}${tags.length ? '、偏好：' + tags.join('、') : ''}。`
+            : `你是中国微博用户「${name}」。`;
+        const prompt = `${who}
+
+【世界观】
+${this._getWorldContext() || '（未设定）'}
+${this._snsRulesBlock()}${this._getMerchGate().promptGateText}
+
+你发了一条微博：
+${String(post.content || '').slice(0, 300)}
+${(post.images || []).length ? '（这条博带了图、但不要描述图里的具体内容）\n' : ''}
+有人在评论区说：「${String(userText || '').slice(0, 200)}」
+请以博主的身份回复这条评论、按你的人设和这条博的内容来。
+【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
+直接输出回复文字、不要引号、不要 prefix。`;
+        const raw = await this._callLLM(prompt, { temperature: 0.9 });
+        return this._cleanShortReply(raw, name);
+    },
+
+    // 详情页还开着这条博时重画（保持它在子页面叠放顺序里的位置）
+    _rerenderDetailIfOpen(postId, sortBy = 'hot') {
+        if (this._detailPostId !== postId) return;
+        this._rerenderSubScreenInPlace('wbPostDetailSubScreen', () => this.openPostDetail(postId, sortBy));
+    },
+
+    // 重画一个已打开的子页面、但不把它挪到最上层（下面有别的页面叠着时不盖住它们）
+    _rerenderSubScreenInPlace(id, render) {
+        const old = document.getElementById(id);
+        if (!old) return;
+        const parent = old.parentNode;
+        const next = old.nextSibling;
+        render();
+        const fresh = document.getElementById(id);
+        if (fresh && parent && next && fresh !== next && next.parentNode === parent) {
+            parent.insertBefore(fresh, next);
+        }
     },
 
     // ========== 搜索（v2.72.0 → v2.72.1 重写）==========
@@ -682,7 +955,8 @@ const Weibo = {
     // 顶部显示「相关超话」入口（如果命中现有 topics）+ 下方显示生成的搜索结果微博
     // 关键词触发点：① 直接输入回车 ② 点击推荐热搜 ③ 点击发现 tab 的热搜 item
 
-    openSearch(initialQuery = '') {
+    // hotType：从热搜点进来时带上热搜的类型（noise / platform 是和作品无关的大众热搜）
+    openSearch(initialQuery = '', hotType = null) {
         const inner = `
             <div class="wb-search-bar">
                 <button class="wb-modal-close" id="wbSearchBack">‹</button>
@@ -721,7 +995,7 @@ const Weibo = {
 
         if (initialQuery) {
             // 带初始关键词进来（点击热搜 / 推荐超话）→ 立刻搜
-            this._doSearch(initialQuery);
+            this._doSearch(initialQuery, hotType);
         } else {
             this._renderSearchLanding();
             setTimeout(() => input.focus(), 50);
@@ -741,10 +1015,10 @@ const Weibo = {
                 ${hot.length === 0
                     ? `<div class="wb-search-empty">${I18n.t('weibo.search_no_hot', '暂无热搜')}</div>`
                     : hot.map((h, i) => `
-                        <div class="wb-search-hot-row" data-hot-title="${this._escapeHtml(h.title)}">
+                        <div class="wb-search-hot-row" data-hot-title="${this._escapeHtml(h.title)}" data-hot-type="${this._escapeHtml(h.type || '')}">
                             <span class="wb-hot-rank ${i < 3 ? 'top' : ''}">${i + 1}</span>
                             <span class="wb-hot-title">${this._escapeHtml(h.title)}</span>
-                            ${h.tag ? `<span class="wb-hot-tag wb-hot-tag-${h.tag}">${h.tag === 'hot' ? I18n.t('weibo.hot_tag_hot', '热') : h.tag === 'new' ? I18n.t('weibo.hot_tag_new', '新') : I18n.t('weibo.hot_tag_boom', '爆')}</span>` : ''}
+                            ${this._HOT_TAGS.includes(h.tag) ? `<span class="wb-hot-tag wb-hot-tag-${h.tag}">${h.tag === 'hot' ? I18n.t('weibo.hot_tag_hot', '热') : h.tag === 'new' ? I18n.t('weibo.hot_tag_new', '新') : I18n.t('weibo.hot_tag_boom', '爆')}</span>` : ''}
                         </div>
                     `).join('')}
             </div>
@@ -756,7 +1030,7 @@ const Weibo = {
             </div>
         `;
         container.querySelectorAll('.wb-search-hot-row').forEach(el => {
-            el.onclick = () => this._doSearch(el.dataset.hotTitle);
+            el.onclick = () => this._doSearch(el.dataset.hotTitle, el.dataset.hotType || null);
         });
         container.querySelectorAll('.wb-search-topic-row').forEach(el => {
             el.onclick = () => {
@@ -767,7 +1041,7 @@ const Weibo = {
     },
 
     // 触发搜索：调 LLM 生成 5-7 条与关键词相关的虚拟微博
-    async _doSearch(query) {
+    async _doSearch(query, hotType = null) {
         const q = (query || '').trim();
         if (!q) return;
         const input = document.getElementById('wbSearchInput');
@@ -794,7 +1068,7 @@ const Weibo = {
         `;
 
         try {
-            this._searchResults = await this._generateSearchPosts(q);
+            this._searchResults = await this._generateSearchPosts(q, hotType);
             this._renderSearchResultsBody(q);
         } catch (err) {
             console.warn('[Weibo search] failed', err);
@@ -805,33 +1079,34 @@ const Weibo = {
     },
 
     // LLM 生成搜索结果微博（推特 _generateSearchTweets 同款模式、改为中文圈语境）
-    async _generateSearchPosts(query) {
+    async _generateSearchPosts(query, hotType = null) {
         const cp = AppState.data.broadcast?.cpSettings || {};
         const worldCtx = this._getWorldContext();
         const merchGate = this._getMerchGate();
-        const prompt = `你在模拟中国微博的搜索结果页、用户搜索关键词：「${query}」
-请生成 5-7 条与该关键词相关的虚拟微博（来自中文同人圈的不同类型用户）。
+        const cleanQ = String(query || '').replace(/^#+|#+$/g, '').trim() || query;
+        const isMassHot = hotType === 'noise' || hotType === 'platform';
+        const types = ['fan_writer', 'fan_artist', 'cp_fan', 'daily_fan', 'info_station'].concat(merchGate.hasAnyGoods ? ['group_organizer', 'daigou'] : []);
+        const scopeLine = isMassHot
+            ? `- 「${cleanQ}」是和作品无关的大众热搜、搜索结果是普通网友在聊这件事；作者里可以有同人圈的人顺口提一句、但不要把每条都扯到作品和 CP 上`
+            : `- 所有微博都与关键词「${cleanQ}」相关（内容里提到、或者围绕它展开）、各条的切入角度、冷热和篇幅拉开`;
+        const prompt = `你在模拟中国微博的搜索结果页、用户搜索关键词：「${cleanQ}」
+请生成 5-7 条与该关键词相关的虚拟微博。
 
 【世界观背景】
 ${worldCtx}
 ${cp.productionName ? `主要作品：《${cp.productionName}》` : ''}
 ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
-
+${this._snsRulesBlock()}
 【内容要求】
-- 所有微博必须与关键词「${query}」明确相关（内容里直接提到、或者围绕该词的话题展开）
-- 作者身份混合：同人文手（卡文 / 放片段 / 自宣不必每次）/ 同人画手（草稿 / 局部 / 摆烂）/ CP 粉（抠糖 / 复健 / 整理粮单）/ 普通日常粉（30% 跑题日常）/ 情报站（客观陈述）${merchGate.hasAnyGoods ? ' / 拼团团长（疲惫公事公办）/ 代购（一半代购一半生活）' : ''}
-- 包含 1-2 个 #关键词# 或 #相关话题# 超话引用
+${scopeLine}
+- 可以带相关话题的 #超话# 引用、不必每条都带
+- 画手（fan_artist）的帖会带一张配图、正文按配了图的样子写
 ${merchGate.promptGateText}
 
 【生态底色】
-- 中国微博、不是日本推特：半公开广场感、更吵、更碎、更快、情绪更外露、爆发性更强
+- 中国微博、不是日本推特：半公开广场感、更吵、更碎、更快、情绪更外露
 - 不是营销号、不是 AI 总结、不是宣传文案 — 是真实用户随手发
-- 允许活人情绪：累 / 急 / 嘴硬 / 激动 / 犯懒 / 突然破防 / 选择性活跃
-- 长度由你按内容自主判断、短帖也是 baseline、不要每条都长
-
-【用语策略】
-- 鼓励中文同人圈黑话 >= 圈内梗 >= 普通网络用语、具体用什么词由你按时效性自行判断、避开过气营销词
-- 标点可以非常规（「。。。」「！！！」「......」「？？」、emoji 自然散落不刻意）
+- 每个作者的用语、标点、长短、情绪各不相同、短帖也是常态
 
 【底线】
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许低浓度阴阳对家 CP、但不指向具体 NPC 真名、不要让结果变成撕逼）
@@ -841,12 +1116,12 @@ ${merchGate.promptGateText}
 
 【严格输出格式】对每条微博用 ---SWEIBO--- 分隔：
 ---SWEIBO---
-NAME: [作者昵称、中文圈风格、带表情符 / 萌系后缀 / 拼音 / 数字]
+NAME: [作者昵称、中文圈风格]
 HANDLE: [拼音或英文短词、不要 @ 前缀]
-TYPE: [fan_writer / fan_artist / cp_fan / daily_fan / info_station / group_organizer / daigou 之一]
-FOLLOWER: [粉丝数、500-50000 之间]
+TYPE: [${types.join(' / ')} 之一]
+FOLLOWER: [粉丝数、100-50000 之间]
 CONTENT:
-[微博正文、多行均可、必含 #${query}# 或相关超话引用]
+[微博正文、多行均可]
 LIKES: [点赞数、与粉丝数和内容相关性匹配]
 COMMENTS: [评论数]
 REPOSTS: [转发数]
@@ -862,18 +1137,30 @@ REPOSTS: [转发数]
         const blocks = text.split(/---\s*SWEIBO\s*---/i).map(s => s.trim()).filter(Boolean);
         const now = Date.now();
         return blocks.map((block, i) => {
-            const name = (block.match(/^NAME:\s*(.+)$/m) || [])[1]?.trim() || '匿名用户';
-            const handle = (block.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim().replace(/^@/, '') || 'user_' + i;
-            const rawType = (block.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'daily_fan';
+            // 字段：容忍行首空格、**加粗**、全角冒号；值为空时不跨行
+            const field = (key) => {
+                const m = block.match(new RegExp('^\\s*\\**' + key + '\\**\\s*[:：]\\**[ \\t]*(.*)$', 'm'));
+                return m ? m[1].replace(/\*+$/, '').trim() : '';
+            };
+            const num = (key, fallback) => {
+                const v = parseInt(field(key).replace(/[^\d]/g, ''), 10);
+                return Number.isFinite(v) ? v : fallback;
+            };
+            const name = field('NAME').replace(/\*/g, '').trim() || '匿名用户';
+            const handle = field('HANDLE').replace(/^@/, '') || 'user_' + i;
+            const rawType = field('TYPE').replace(/^\[|\]$/g, '') || 'daily_fan';
             const type = ['fan_writer', 'fan_artist', 'cp_fan', 'daily_fan', 'info_station', 'group_organizer', 'daigou'].includes(rawType) ? rawType : 'daily_fan';
-            const fcRaw = parseInt((block.match(/^FOLLOWER:\s*(\d+)/m) || [])[1] || '1000', 10);
+            const fcRaw = num('FOLLOWER', 1000);
             const fc = Math.max(100, Math.min(100000, fcRaw || 1000)); // v2.73.10: 上下限校验、防 LLM 输出 99999999 或 0 等异常值导致 stats 计算炸
-            const contentMatch = block.match(/CONTENT:\s*([\s\S]*?)(?=\nLIKES:|$)/i);
+            // 正文截到下一个统计字段为止（字段顺序不固定、可能是全角冒号）
+            const contentMatch = block.match(/\**CONTENT\**\s*[:：]\**\s*([\s\S]*?)(?=\n\s*\**(?:LIKES|COMMENTS|REPOSTS)\**\s*[:：]|$)/i);
             const content = contentMatch ? contentMatch[1].trim() : '';
-            if (!content || content.length < 5) return null;
-            const likes = parseInt((block.match(/^LIKES:\s*(\d+)/m) || [])[1] || String(Math.floor(fc * 0.03)), 10);
-            const comments = parseInt((block.match(/^COMMENTS:\s*(\d+)/m) || [])[1] || String(Math.floor(fc * 0.01)), 10);
-            const reposts = parseInt((block.match(/^REPOSTS:\s*(\d+)/m) || [])[1] || String(Math.floor(fc * 0.005)), 10);
+            if (!content) return null;
+            const likes = num('LIKES', Math.floor(fc * 0.03));
+            const comments = num('COMMENTS', Math.floor(fc * 0.01));
+            const reposts = num('REPOSTS', Math.floor(fc * 0.005));
+            // 画手的帖和主时间线一样带配图
+            const isLong = type === 'fan_writer' && content.length > 150;
             return {
                 id: 's_' + this._uuid(),
                 source: 'search',
@@ -882,6 +1169,8 @@ REPOSTS: [转发数]
                 authorType: type,
                 authorFollowerCount: fc,
                 content,
+                type: this._mapNpcTypeToPostType(type, isLong),
+                images: type === 'fan_artist' ? ['placeholder'] : [],
                 topicIds: this._extractTopicIds(content),
                 createdAt: now - i * 3600000,
                 stats: { likes, comments, reposts }
@@ -945,7 +1234,7 @@ REPOSTS: [转发数]
             : post.authorFollowerCount;
 
         return `
-            <div class="wb-post-card wb-search-result-card" data-post-id="${post.id}">
+            <div class="wb-post-card wb-search-result-card" data-post-id="${this._escapeHtml(post.id)}">
                 <div class="wb-post-head">
                     <div class="wb-avatar" style="background:${colorBg}">${(post.authorName || '?')[0]}</div>
                     <div class="wb-post-meta">
@@ -989,10 +1278,17 @@ REPOSTS: [转发数]
     _topicPostCount(topic) {
         if (!topic) return 0;
         const wd = AppState.data.weiboData;
-        return ((wd?.posts) || []).filter(p => (p.topicIds || []).includes(topic.name) || (p.topicIds || []).includes(topic.id)).length;
+        return ((wd?.posts) || []).filter(p => this._postInTopic(p, topic)).length;
     },
 
     // 给 inline reply 的临时 commenter 名字生成稳定的头像底色（同名同色）
+    _stableSmallInt(s, max) {
+        let h = 0;
+        const str = String(s || '');
+        for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+        return max > 0 ? h % max : 0;
+    },
+
     _colorFromString(s) {
         const palette = ['#ff8200', '#ffb142', '#ff6b9d', '#a78bfa', '#5dd5c4', '#62b6cb', '#f6c89f', '#b899f0'];
         let h = 0;
@@ -1008,19 +1304,10 @@ REPOSTS: [转发数]
         wd.myLikedPostIds = wd.myLikedPostIds || [];
         wd.posts = wd.posts || [];
 
-        let post = wd.posts.find(p => p.id === postId);
-        let migratedFromSearch = false;
-        if (!post) {
-            const sr = (this._searchResults || []).find(p => p.id === postId);
-            if (!sr) return;
-            // 搜索结果首次点赞：迁移到主时间线、加 _fromSearch 标志便于未来识别来源
-            post = Object.assign({}, sr, {
-                _fromSearch: true,
-                replies: sr.replies || []
-            });
-            wd.posts.push(post);
-            migratedFromSearch = true;
-        }
+        // 搜索结果首次点赞：迁移到主时间线、加 _fromSearch 标志便于未来识别来源
+        const migratedFromSearch = !wd.posts.some(p => p.id === postId);
+        const post = this._ensurePostStored(postId);
+        if (!post) return;
         post.stats = post.stats || { likes: 0, comments: 0, reposts: 0 };
         const idx = wd.myLikedPostIds.indexOf(postId);
         if (idx >= 0) {
@@ -1041,17 +1328,18 @@ REPOSTS: [转发数]
             if (input && input.value) this._renderSearchResultsBody(input.value);
         }
         // v2.73.10: 同步刷新其他打开的 sub-screen（之前只刷 home + search、topic / personal / myLikes 子屏点赞后 UI 不更新、要关闭重开才看到 ❤️ 高亮）
-        if (document.getElementById('wbTopicSubScreen') && this._currentTopicId) {
-            this.openTopic(this._currentTopicId);
+        // 就地重画：子页面互相叠着时（比如主页里点话题进超话）不把下面那层翻到最上面
+        if (this._currentTopicId) {
+            const tid = this._currentTopicId;
+            this._rerenderSubScreenInPlace('wbTopicSubScreen', () => this.openTopic(tid));
         }
-        if (document.getElementById('wbPersonalModal')) {
-            this._closeSubScreen('wbPersonalModal');
-            this.openPersonalPage();
+        this._rerenderSubScreenInPlace('wbPersonalModal', () => this.openPersonalPage());
+        this._rerenderSubScreenInPlace('wbMyLikesModal', () => this.openMyLikes());
+        if (this._npcProfileId) {
+            const nid = this._npcProfileId;
+            this._rerenderSubScreenInPlace('wbNpcProfileSubScreen', () => this.openNpcProfile(nid));
         }
-        if (document.getElementById('wbMyLikesModal')) {
-            this._closeSubScreen('wbMyLikesModal');
-            this.openMyLikes();
-        }
+        this._rerenderSubScreenInPlace('wbHistoryModal', () => this.openBrowseHistory());
     },
 
     _isLikedByMe(postId) {
@@ -1107,83 +1395,87 @@ REPOSTS: [转发数]
                 if (fan?.name) existingNames.add(fan.name);
             });
 
-            // 从 fanFriends 池里挑没评论过的、shuffle 后取前 8 个
+            const authorObj = this._getPostAuthor(post);
+            const authorName = authorObj?.name || '匿名';
+            // 用户本人的博：AI 不替博主回复评论
+            const isUserPost = this._isUserPost(post);
+
+            // 从 fanFriends 池里挑没评论过的、shuffle 后取前 8 个（博主本人不进评论者池）
+            // 池子用完也照样生成：评论者可以是池外路人
             const candidates = (wd.fanFriends || [])
-                .filter(f => !existingNames.has(f.name))
+                .filter(f => !existingNames.has(f.name) && f.id !== post.npcId && f.name !== authorName)
                 .sort(() => Math.random() - 0.5)
                 .slice(0, 8);
 
-            if (candidates.length === 0) {
-                Utils.showToast(I18n.t('weibo.detail_no_npc_available', '已经没有更多粉丝可以生成评论了'));
-                return;
-            }
-
             const worldContext = this._getWorldContext();
             const merchGate = this._getMerchGate();
-            const authorObj = this._getPostAuthor(post);
-            const authorName = authorObj?.name || '匿名';
-            const npcList = candidates.map(f =>
-                `・${f.name}（@${f.handle || 'user'}、${f.type || 'daily_fan'}、粉丝 ${f.followerCount || 0}）`
-            ).join('\n');
+            const npcList = candidates.length
+                ? candidates.map(f => `・${f.name}（@${f.handle || 'user'}、${f.type || 'daily_fan'}）`).join('\n')
+                : '（池里的人都评论过了、这次的评论者都是路人）';
             const dedupList = existingNames.size > 0
-                ? `\n【已经评论过的人 — 严禁再次以同名身份出现（但 IS_OP=true 的博主回复除外）】\n${[...existingNames].map(n => '・' + n).join('\n')}\n`
+                ? `\n【已经评论过的人 — 不要再以同名身份发新的顶层评论（博主回复和楼中楼回复除外）】\n${[...existingNames].map(n => '・' + n).join('\n')}\n`
                 : '';
-            // 已有评论 NAME 列表给 LLM 看（用于 REPLY_TO 嵌套博主回复时引用）
-            const existingCommentNames = post.replies.map(r => r.author).filter(Boolean);
-            const replyToPool = existingCommentNames.length > 0
-                ? `\n【可被博主回复的旧评论 NAME 池】（IS_OP=true 时、REPLY_TO 可指向这里的任一 NAME）\n${existingCommentNames.map(n => '・' + n).join('\n')}\n`
+            // 已有评论（带摘要）给 LLM 看：用于 REPLY_TO 楼中楼
+            const existingCommentLines = post.replies.filter(r => r.author && r.content)
+                .slice(-15)
+                .map(r => `・${r.author}：${String(r.content).replace(/\n/g, ' ').slice(0, 30)}`);
+            const replyToPool = existingCommentLines.length > 0
+                ? `\n【已有评论】（REPLY_TO 可以指向这里的 NAME）\n${existingCommentLines.join('\n')}\n`
                 : '';
+            // 博文本身的上下文：转发原博、配图、博主简介
+            const postCtxLines = [];
+            if (authorObj?.bio) postCtxLines.push(`【博主简介】${authorObj.bio}`);
+            if (post.repostQuote) postCtxLines.push(`【被转发的原博】${post.repostQuote.author}：${String(post.repostQuote.content || '').slice(0, 200)}`);
+            if ((post.repostChain || []).length) postCtxLines.push(`【转发链】${post.repostChain.map(c => `//@${c.author}: ${c.content}`).join(' ')}`);
+            if ((post.images || []).length) postCtxLines.push('【配图】这条博带了图、评论者看得到图、但你不知道图的具体内容，不要描述画面细节');
+            const postCtx = postCtxLines.length ? postCtxLines.join('\n') + '\n' : '';
+            const opSection = isUserPost
+                ? `【博主回复】这条是用户本人发的博、不要写博主的回复（不要输出 IS_OP: true）。`
+                : `【博主回复（偶尔出现）】
+- 偶尔（0-2 条、不每次必出）让博主「${authorName}」回复某条已有评论或本批次更早的评论
+- 标记方式：IS_OP: true + REPLY_TO: [被回复的评论的 NAME]
+- 博主回复按博主自己的人设写、自然口语
+- 只能回复已有评论或本批次更早出现的评论、不能回复后面还没出现的`;
 
             const prompt = `你在模拟中国微博平台同人圈用户的评论行为。给定一条微博、生成 5-8 条不同粉丝/路人的中文评论。
 
 【世界设定】
 ${worldContext || '（未设定）'}
-
+${this._snsRulesBlock()}
 【博主】${authorName}
-【博文】
+${postCtx}【博文】
 ${post.content || ''}
 
-【可选评论者池】（请从这里挑、每条评论用不同人）
+【可选评论者池】（可以从这里挑、也可以是池外路人；路人昵称自拟、不要和池里的人或已评论的人重名；每条顶层评论用不同的人）
 ${npcList}
 ${dedupList}${replyToPool}
-【博主嵌套回复（偶尔出现）】
-- 偶尔（0-2 条、不每次必出）让博主「${authorName}」回复某条**旧评论**或本批次更早的评论
-- 标记方式：IS_OP: true + REPLY_TO: [被回复的评论的 NAME]
-- 博主回复一般简短（"嘿嘿"/"刚画完"/"接住了"/"明天发"/"谢谢" 之类）、自然口语
-- IS_OP=true 的评论不计入"每条用不同人"限制（博主就是博主）
-- 博主回复**只能**回复旧评论池或本批次更早出现的评论、不能回复后面还没出现的
+${opSection}
+
+【观众之间】评论者之间可以互相回复（REPLY_TO 填被回复的评论 NAME）、附和、接梗或抬杠。
 
 【生态底色】
 - 中国微博、不是日本推特：半公开广场感、更吵、更碎、更快、情绪更外露
-- 不要营销号 / AI 总结 / 宣传文案口吻、是真实用户随手评论
-- 不要每条都认真回应博文 — 真实评论区结构（你自行混合）：
-  · ~30% 表情式 / 反应式（情绪外露的短反应）
-  · ~30% 跑题 / 抠糖 / 反转（"刚发现 XX 头像换了" 这种）
-  · ~30% 问 / 求 / 催 / 嘲（短问句 / 蹲链接 / 催更 / 轻吐槽）
-  · ~10% 认真回应博文内容
-- 允许叠楼（连续 2-3 条相近情绪的短评）
-- 长度跨度大：2-3 字（"蹲" / "+1" / "啊？"）到 15-30 字感想都可以、由你自主判断
-- 不要每条都夸博主、不要每条都喊老师、不要每条都跟主题强相关
-- 用什么具体口语词 / 网络词 / 梗 — 鼓励中文同人圈黑话 >= 圈内梗 >= 普通网络用语、追求时效性、避开过气营销词、不要刻意"接地气"
-- 标点可以非常规（「。。。」「！！！」「......」「？？」、emoji 自然散落）
+- 不要营销号 / AI 总结 / 宣传文案 / 新闻播报口吻、是真实用户随手评论
+- 不要每条都认真回应博文、不要每条都夸博主、不要每条都喊老师；可以跑题、可以叠楼
+- 长短拉开：有一两个字的、也有说一段的、按各自的人和内容来；用语和标点也跟着人走
+- LIKES 看评论本身招不招人：大多数评论赞很少、说到点子上或好笑的才多
 
 【底线】
 - 简体中文输出、严禁繁体 / 日语 / 英语整句（OOC 等少数 ACG 缩写可保留）
-- 不要新闻播报口吻、不要标题党、不要 [话题] [速报] 这种标签
+- 不要标题党、不要 [话题] [速报] 这种标签
 - 不要捏造世界观外的剧情
-- LIKES 字段根据评论者粉丝量 + 内容感染力给一个合理整数（0-30）
 ${merchGate.promptGateText}
 
 输出格式（严格、每条一段、严禁 JSON / markdown / 多余说明）：
 ---COMMENT---
-NAME: [评论者昵称、IS_OP=false 时必须来自评论者池；IS_OP=true 时填博主名「${authorName}」]
+NAME: [评论者昵称${isUserPost ? '' : '；IS_OP=true 时填博主名「' + authorName + '」'}]
 HANDLE: [@handle]
 LIKES: [整数]
-IS_OP: [可选、true 表示这是博主对某条评论的回复；省略 / false 表示普通粉丝评论]
-REPLY_TO: [可选、IS_OP=true 时填被回复的评论 NAME；普通评论可省略]
+IS_OP: [可选、true 表示博主的回复；省略 / false 表示普通评论]
+REPLY_TO: [可选、回复某条评论时填它的 NAME；顶层评论省略]
 CONTENT: [评论本文]
 
-输出 5-8 条（含 0-2 条博主嵌套回复）。`;
+输出 5-8 条。`;
 
             const raw = await this._callLLM(prompt);
             const blocks = raw.split(/---\s*COMMENT\s*---/i).map(s => s.trim()).filter(Boolean);
@@ -1192,17 +1484,28 @@ CONTENT: [评论本文]
             const nameToCommentId = new Map();
             post.replies.forEach(r => { if (r.author) nameToCommentId.set(r.author, r.id); });
 
+            // 字段：容忍行首空格、**加粗**、全角冒号；值为空时不跨行
+            const field = (b, key) => {
+                const m = b.match(new RegExp('^\\s*\\**' + key + '\\**\\s*[:：]\\**[ \\t]*(.*)$', 'm'));
+                return m ? m[1].replace(/\*+$/, '').trim() : '';
+            };
+            const usedTopNames = new Set(existingNames);
             const parsed = blocks.map((b, i) => {
-                const name = (b.match(/^NAME:\s*(.+)$/m) || [])[1]?.trim();
+                const name = field(b, 'NAME').replace(/\*/g, '').trim();
                 if (!name) return null;
-                const handle = (b.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim().replace(/^@/, '') || '';
-                const likes = parseInt((b.match(/^LIKES:\s*(\d+)/m) || [])[1] || '0', 10);
-                const isOpRaw = (b.match(/^IS_OP:\s*(.+)$/m) || [])[1]?.trim().toLowerCase();
-                const isOp = isOpRaw === 'true' || isOpRaw === 'yes';
-                const replyToName = (b.match(/^REPLY_TO:\s*(.+)$/m) || [])[1]?.trim();
-                const contentMatch = b.match(/CONTENT:\s*([\s\S]+?)(?=\n[A-Z_]+:|$)/);
+                const handle = field(b, 'HANDLE').replace(/^@/, '');
+                const likes = parseInt(field(b, 'LIKES').replace(/[^\d]/g, '') || '0', 10);
+                const isOpRaw = field(b, 'IS_OP').toLowerCase();
+                const isOp = !isUserPost && (isOpRaw === 'true' || isOpRaw === 'yes');
+                const replyToName = field(b, 'REPLY_TO').replace(/^\[|\]$/g, '').trim();
+                const contentMatch = b.match(/\**CONTENT\**\s*[:：]\**\s*([\s\S]+?)(?=\n\s*\**[A-Z_]+\**\s*[:：]|$)/);
                 const content = contentMatch ? contentMatch[1].trim() : '';
-                if (!content || content.length < 2) return null;
+                if (!content) return null;
+                // 同一个人不连发多条顶层评论（楼中楼回复和博主回复不算）
+                if (!isOp && !replyToName) {
+                    if (usedTopNames.has(name)) return null;
+                    usedTopNames.add(name);
+                }
                 const fan = (wd.fanFriends || []).find(f => f.name === name);
                 const commentId = this._uuid();
                 if (name) nameToCommentId.set(name, commentId);
@@ -1325,9 +1628,10 @@ CONTENT: [评论本文]
                     <span class="wb-settings-label">${I18n.t('weibo.section_visitors', '主页访客')}</span>
                     <span class="wb-settings-trail-text">${I18n.t('weibo.section_visitors_count', '近期来访 {n}').replace('{n}', 0)}</span>
                 </div>
-                <div class="wb-settings-row wb-me-row" data-me="decorative">
+                <div class="wb-settings-row wb-me-row" data-me="history">
                     <span class="wb-me-icon">${this._iconClock()}</span>
                     <span class="wb-settings-label">${I18n.t('weibo.section_history', '浏览记录')}</span>
+                    <span class="wb-chevron">›</span>
                 </div>
 
                 <div class="wb-settings-group"></div>
@@ -1344,7 +1648,7 @@ CONTENT: [评论本文]
         `;
 
         // 头像 / 名 row → 个人主页
-        document.getElementById('wbMeHeader').onclick = () => this.openPersonalPage();
+        document.getElementById('wbMeHeader').onclick = () => { this._personalSearchKw = null; this.openPersonalPage(); };
 
         // 一级菜单各 row 分发
         screen.querySelectorAll('.wb-me-row').forEach(row => {
@@ -1354,6 +1658,7 @@ CONTENT: [评论本文]
                 else if (target === 'likes') this.openMyLikes();
                 else if (target === 'drafts') this.openDrafts();
                 else if (target === 'dark_mode') this.toggleDarkMode();
+                else if (target === 'history') this.openBrowseHistory();
                 else Utils.showToast(I18n.t('weibo.toast_decorative', '仿真按钮'));
             };
         });
@@ -1513,7 +1818,7 @@ CONTENT: [评论本文]
         this._openSubScreen('wbSettingsSubModal', html);
 
         document.getElementById('wbSettingsSubBack').onclick = () => this._closeSubScreen('wbSettingsSubModal');
-        document.getElementById('wbSubAccount').onclick = () => this.openPersonalPage();
+        document.getElementById('wbSubAccount').onclick = () => { this._personalSearchKw = null; this.openPersonalPage(); };
         document.querySelectorAll('#wbSettingsSubModal .wb-settings-row[data-sub]').forEach(row => {
             row.onclick = () => {
                 const target = row.dataset.sub;
@@ -1525,7 +1830,8 @@ CONTENT: [评论本文]
             };
         });
         const logout = document.querySelector('#wbSettingsSubModal .wb-settings-logout');
-        if (logout) logout.onclick = () => Utils.showToast(I18n.t('weibo.toast_logout_placeholder', '仿真按钮、不可实际登出'));
+        // 登出 → 账号切换页（与「账号与安全」同一处）
+        if (logout) logout.onclick = () => this.openAccountSwitcher();
     },
 
     // ========== 我的赞（仿真 IMG_1586 风格）==========
@@ -1538,6 +1844,14 @@ CONTENT: [评论本文]
             .map(id => (wd.posts || []).find(p => p.id === id))
             .filter(Boolean)
             .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        // 点过赞的评论：最近点的在前；评论或原博已不在的跳过
+        const likedComments = (wd.myLikedCommentIds || []).slice().reverse().map(cid => {
+            for (const p of (wd.posts || [])) {
+                const c = this._findComment(p, cid);
+                if (c) return { comment: c, post: p };
+            }
+            return null;
+        }).filter(Boolean);
 
         const html = `
                 <div class="wb-modal-bar">
@@ -1549,12 +1863,14 @@ CONTENT: [评论本文]
                     <button class="wb-subtab ${sub === 'post' ? 'active' : ''}" data-sub="post">${I18n.t('weibo.my_likes_tab_post', '微博')}</button>
                     <button class="wb-subtab ${sub === 'comment' ? 'active' : ''}" data-sub="comment">${I18n.t('weibo.my_likes_tab_comment', '评论')}</button>
                 </div>
-                <div class="wb-modal-body" style="padding:0; background:#f5f5f5;">
+                <div class="wb-modal-body wb-modal-body-gray" style="padding:0;">
                     ${sub === 'post'
                         ? (likedPosts.length > 0
                             ? `<div class="wb-feed">${likedPosts.map(p => this._renderPostCard(p)).join('')}</div>`
                             : `<div class="wb-empty">${I18n.t('weibo.my_likes_empty_post', '还没有点赞过微博')}</div>`)
-                        : `<div class="wb-empty">${I18n.t('weibo.my_likes_empty_comment', '还没有点赞过评论')}</div>`
+                        : (likedComments.length > 0
+                            ? likedComments.map(x => this._renderLikedCommentItem(x)).join('')
+                            : `<div class="wb-empty">${I18n.t('weibo.my_likes_empty_comment', '还没有点赞过评论')}</div>`)
                     }
                 </div>
         `;
@@ -1568,7 +1884,32 @@ CONTENT: [评论本文]
                 this.openMyLikes();
             };
         });
-        this._bindCardActions(document.getElementById('wbMyLikesModal'));
+        const likesNode = document.getElementById('wbMyLikesModal');
+        this._bindCardActions(likesNode);
+        if (likesNode) likesNode.querySelectorAll('.wb-liked-comment-item').forEach(el => {
+            el.onclick = () => this.openPostDetail(el.dataset.postId);
+        });
+    },
+
+    // 我的赞 → 评论：一行一条评论、下面带原博摘要，点开原博
+    _renderLikedCommentItem({ comment, post }) {
+        const fan = this._rosterNpc(comment.fromNpcId || comment.npcId);
+        const acc = !fan && comment.accountId ? this._getPostAuthor({ accountId: comment.accountId }) : null;
+        const name = fan?.name || acc?.name || comment.author || I18n.t('weibo.comment_unknown_user', '已注销用户');
+        const color = fan?.avatarColor || acc?.avatarColor || this._colorFromString(name);
+        return `
+            <div class="wb-notif-item wb-liked-comment-item" data-post-id="${this._escapeHtml(post.id)}">
+                <div class="wb-avatar" style="background:${color}">${this._escapeHtml((name || '?')[0])}</div>
+                <div class="wb-notif-body">
+                    <div class="wb-notif-head">
+                        <span class="wb-notif-name">${this._escapeHtml(name)}</span>
+                        <span class="wb-notif-time">${this._formatTime(comment.createdAt)}</span>
+                    </div>
+                    <div class="wb-notif-text">${this._escapeHtml(comment.content || '')}</div>
+                    <div class="wb-notif-quote">${this._escapeHtml((post.content || '').slice(0, 60))}</div>
+                </div>
+            </div>
+        `;
     },
 
     openApiSettings() {
@@ -1596,6 +1937,19 @@ CONTENT: [评论本文]
         if (!acc) return;
         const myPosts = (wd.posts || []).filter(p => p.accountId === acc.id && !p.isDraft);
         const isOfficial = !!acc.officialRole;
+        // 关注数 = 已关注的 NPC 数（followed 记在 NPC 对象上、不分账号；当前账号自己是 NPC 时不算自己）
+        const followingCount = this._getFollowedNpcIds().filter(id => id !== acc.id).length;
+        // 主页内搜索：有关键词时列表只显示匹配的微博（关键词存在 this._personalSearchKw、点赞等重开主页时保留）
+        const searchKw = this._personalSearchKw || '';
+        const shownPosts = searchKw
+            ? myPosts.filter(p => (p.content || '').toLowerCase().includes(searchKw.toLowerCase()))
+            : myPosts;
+        const searchBar = searchKw
+            ? `<div class="wb-personal-posts-header wb-personal-search-bar" id="wbPersonalSearchBar">${I18n.t('weibo.profile_search_bar', '搜索「{q}」· {n} 条　点此清除').replace('{n}', shownPosts.length).replace('{q}', this._escapeHtml(searchKw))}</div>`
+            : '';
+        const emptyText = searchKw
+            ? I18n.t('weibo.profile_search_empty', '没有匹配的微博')
+            : I18n.t('weibo.profile_empty', '还没有发过微博');
 
         const html = `
                 <div class="wb-personal-banner">
@@ -1629,7 +1983,7 @@ CONTENT: [评论本文]
                     <div class="wb-personal-name">${this._escapeHtml(acc.name)} ${(acc.isVerified || acc.verified) ? '<span class="wb-v-badge">V</span>' : ''}${isOfficial ? ` <span class="wb-official-tag">${this._escapeHtml(acc.officialRole)}</span>` : ''}</div>
                     <div class="wb-personal-bio">${I18n.t('weibo.personal_bio_prefix', '简介：')}${this._escapeHtml(acc.bio || I18n.t('weibo.personal_bio_empty', '这个人很懒、什么都没写'))}</div>
                     <div class="wb-personal-stats">
-                        <div class="wb-personal-stat"><b>27</b> <span>${I18n.t('weibo.profile_following', '关注')}</span></div>
+                        <div class="wb-personal-stat"><b>${followingCount}</b> <span>${I18n.t('weibo.profile_following', '关注')}</span></div>
                         <div class="wb-personal-stat"><b>14</b> <span>${I18n.t('weibo.profile_followers', '粉丝')}</span></div>
                         <div class="wb-personal-stat"><b>${myPosts.reduce((n, p) => n + (p.stats?.likes || 0), 0)}</b> <span>${I18n.t('weibo.profile_likes', '赞')}</span></div>
                     </div>
@@ -1637,15 +1991,25 @@ CONTENT: [评论本文]
                 <div class="wb-personal-posts-header">
                     <span>${I18n.t('weibo.profile_my_posts', '微博')} ${myPosts.length}</span>
                 </div>
+                ${searchBar}
                 <div class="wb-personal-feed">
-                    ${myPosts.map(p => this._renderPostCard(p)).join('') || `<div class="wb-empty">${I18n.t('weibo.profile_empty', '还没有发过微博')}</div>`}
+                    ${shownPosts.map(p => this._renderPostCard(p)).join('') || `<div class="wb-empty">${emptyText}</div>`}
                 </div>
         `;
         this._openSubScreen('wbPersonalModal', html);
         const wrapper = document.getElementById('wbPersonalModal');
         if (wrapper) wrapper.classList.add('wb-personal-modal');
 
-        document.getElementById('wbPersonalBack').onclick = () => this._closeSubScreen('wbPersonalModal');
+        document.getElementById('wbPersonalBack').onclick = () => {
+            this._personalSearchKw = null;
+            this._closeSubScreen('wbPersonalModal');
+        };
+        const searchBarEl = document.getElementById('wbPersonalSearchBar');
+        if (searchBarEl) searchBarEl.onclick = () => {
+            this._personalSearchKw = null;
+            this._closeSubScreen('wbPersonalModal');
+            this.openPersonalPage();
+        };
         document.getElementById('wbPersonalCompose').onclick = () => this.openComposer();
         document.getElementById('wbPersonalSearch').onclick = () => this._searchMyPosts();
         document.getElementById('wbPersonalEditProfile').onclick = () => this.openEditProfile();
@@ -1656,7 +2020,7 @@ CONTENT: [评论本文]
     },
 
     _searchMyPosts() {
-        const kw = prompt(I18n.t('weibo.search_my_prompt', '搜索我的微博：'));
+        const kw = (prompt(I18n.t('weibo.search_my_prompt', '搜索我的微博：')) || '').trim();
         if (!kw) return;
         const wd = AppState.data.weiboData;
         const accId = wd.currentAccountId;
@@ -1664,7 +2028,121 @@ CONTENT: [评论本文]
             p.accountId === accId && !p.isDraft &&
             (p.content || '').toLowerCase().includes(kw.toLowerCase())
         );
-        Utils.showToast(I18n.t('weibo.search_result_count', '找到 {n} 条').replace('{n}', results.length));
+        if (results.length === 0) {
+            Utils.showToast(I18n.t('weibo.search_result_count', '找到 {n} 条').replace('{n}', results.length));
+            return;
+        }
+        // 有匹配：主页列表只显示匹配结果、列表上方给一行可清除的提示条
+        this._personalSearchKw = kw;
+        this._closeSubScreen('wbPersonalModal');
+        this.openPersonalPage();
+    },
+
+    // ========== NPC 主页（点名册里 NPC 的头像／名字进来；只展示已有数据、不调模型）==========
+
+    openNpcProfile(npcId) {
+        const wd = AppState.data.weiboData;
+        const npc = this._rosterNpc(npcId);
+        if (!wd || !npc) return;
+        this._npcProfileId = npc.id;
+        // 关注数没有现成数据：第一次打开时定一个数存下来、之后固定
+        if (typeof npc.followingCount !== 'number') {
+            npc.followingCount = 20 + this._stableSmallInt(npc.id, 480);
+            Utils.saveData();
+        }
+        const posts = (wd.posts || [])
+            .filter(p => p.npcId === npc.id && !p.isDraft && !p._fromSearch)
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        const followed = !!npc.followed;
+        const fmt = n => (n >= 10000 ? (Math.round(n / 1000) / 10) + I18n.t('weibo.num_wan', '万') : String(n));
+
+        const html = `
+                <div class="wb-personal-banner wb-npc-banner">
+                    <button class="wb-personal-back" id="wbNpcProfileBack" aria-label="back">
+                        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5L8 12l7 7"/></svg>
+                    </button>
+                </div>
+                <div class="wb-personal-info">
+                    <div class="wb-avatar wb-avatar-large wb-personal-avatar" style="background:${npc.avatarColor || '#888'}">${this._escapeHtml((npc.name || '?')[0])}</div>
+                    <div class="wb-personal-action-row">
+                        <button class="wb-npc-follow-btn${followed ? ' followed' : ''}" id="wbNpcProfileFollow">${followed ? I18n.t('weibo.topic_already_followed', '已关注') : '+ ' + I18n.t('weibo.btn_follow', '关注')}</button>
+                    </div>
+                </div>
+                <div class="wb-personal-body">
+                    <div class="wb-personal-name">${this._escapeHtml(npc.name)} ${npc.verified ? '<span class="wb-v-badge">V</span>' : ''}</div>
+                    <div class="wb-personal-bio">${I18n.t('weibo.personal_bio_prefix', '简介：')}${this._escapeHtml(npc.bio || I18n.t('weibo.personal_bio_empty', '这个人很懒、什么都没写'))}</div>
+                    <div class="wb-personal-stats">
+                        <div class="wb-personal-stat"><b>${fmt(npc.followingCount)}</b> <span>${I18n.t('weibo.profile_following', '关注')}</span></div>
+                        <div class="wb-personal-stat"><b>${fmt(npc.followerCount || 0)}</b> <span>${I18n.t('weibo.profile_followers', '粉丝')}</span></div>
+                    </div>
+                </div>
+                <div class="wb-personal-posts-header">
+                    <span>${I18n.t('weibo.profile_my_posts', '微博')} ${posts.length}</span>
+                </div>
+                <div class="wb-personal-feed">
+                    ${posts.map(p => this._renderPostCard(p)).join('') || `<div class="wb-empty">${I18n.t('weibo.npc_profile_empty', 'TA 还没有发过微博')}</div>`}
+                </div>
+        `;
+        const node = this._openSubScreen('wbNpcProfileSubScreen', html);
+        if (!node) return;
+        node.classList.add('wb-personal-modal');
+        document.getElementById('wbNpcProfileBack').onclick = () => {
+            this._npcProfileId = null;
+            this._closeSubScreen('wbNpcProfileSubScreen');
+        };
+        document.getElementById('wbNpcProfileFollow').onclick = () => {
+            this._toggleFollow(npc.id);
+            this._rerenderSubScreenInPlace('wbNpcProfileSubScreen', () => this.openNpcProfile(npc.id));
+        };
+        this._bindCardActions(node);
+        // 在 TA 自己的主页里再点 TA 的头像不用再开一层
+        node.querySelectorAll(`.wb-npc-link`).forEach(el => {
+            if (el.dataset.npcLink === npc.id) {
+                el.onclick = (e) => e.stopPropagation();
+            }
+        });
+    },
+
+    // ========== 浏览记录（「我的」→ 浏览记录：最近看过的微博详情、去重、最新在前）==========
+
+    _BROWSE_HISTORY_MAX: 100,
+
+    _recordBrowse(postId) {
+        const wd = AppState.data.weiboData;
+        if (!wd || !postId) return;
+        const list = Array.isArray(wd.browseHistory) ? wd.browseHistory.filter(h => h && h.postId !== postId) : [];
+        list.unshift({ postId, viewedAt: Date.now() });
+        wd.browseHistory = list.slice(0, this._BROWSE_HISTORY_MAX);
+        Utils.saveData();
+    },
+
+    // 还在存档里的浏览记录（原微博删了的不列）
+    _browseHistoryPosts() {
+        const wd = AppState.data.weiboData;
+        const posts = wd?.posts || [];
+        return (Array.isArray(wd?.browseHistory) ? wd.browseHistory : [])
+            .map(h => h && posts.find(p => p.id === h.postId))
+            .filter(Boolean);
+    },
+
+    openBrowseHistory() {
+        const cards = this._browseHistoryPosts().map(p => this._renderPostCard(p)).filter(Boolean);
+        const html = `
+                <div class="wb-modal-bar">
+                    <button class="wb-modal-close" id="wbHistoryBack">‹</button>
+                    <div class="wb-modal-title">${I18n.t('weibo.history_title', '浏览记录')}</div>
+                    <span style="width:28px;"></span>
+                </div>
+                <div class="wb-modal-body wb-history-body">
+                    ${cards.length > 0
+                        ? `<div class="wb-feed">${cards.join('')}</div>`
+                        : `<div class="wb-empty">${I18n.t('weibo.history_empty', '还没有浏览记录')}</div>`}
+                </div>
+        `;
+        const node = this._openSubScreen('wbHistoryModal', html);
+        if (!node) return;
+        document.getElementById('wbHistoryBack').onclick = () => this._closeSubScreen('wbHistoryModal');
+        this._bindCardActions(node);
     },
 
     // ========== 编辑个人资料（仿真表单页、IMG_1588 风格）==========
@@ -1699,28 +2177,28 @@ CONTENT: [评论本文]
                         <span class="wb-chevron">›</span>
                     </div>
                     <div class="wb-settings-group"></div>
-                    <div class="wb-edit-row wb-edit-row-decorative">
+                    <div class="wb-edit-row" data-field="gender">
                         <span class="wb-edit-label">${I18n.t('weibo.edit_field_gender', '性别')}</span>
                         <span class="wb-edit-value">${this._escapeHtml(acc.gender || I18n.t('weibo.edit_unset', '未设置'))}</span>
                         <span class="wb-chevron">›</span>
                     </div>
-                    <div class="wb-edit-row wb-edit-row-decorative">
+                    <div class="wb-edit-row" data-field="birthday">
                         <span class="wb-edit-label">${I18n.t('weibo.edit_field_birthday', '生日')}</span>
                         <span class="wb-edit-value">${this._escapeHtml(acc.birthday || I18n.t('weibo.edit_unset', '未设置'))}</span>
                         <span class="wb-chevron">›</span>
                     </div>
-                    <div class="wb-edit-row wb-edit-row-decorative">
+                    <div class="wb-edit-row" data-field="hometown">
                         <span class="wb-edit-label">${I18n.t('weibo.edit_field_hometown', '家乡')}</span>
                         <span class="wb-edit-value">${this._escapeHtml(acc.hometown || I18n.t('weibo.edit_other', '其他'))}</span>
                         <span class="wb-chevron">›</span>
                     </div>
-                    <div class="wb-edit-row wb-edit-row-decorative">
+                    <div class="wb-edit-row" data-field="relation">
                         <span class="wb-edit-label">${I18n.t('weibo.edit_field_relation', '感情状态')}</span>
                         <span class="wb-edit-value">${this._escapeHtml(acc.relationStatus || I18n.t('weibo.edit_unset', '不选'))}</span>
                         <span class="wb-chevron">›</span>
                     </div>
                     <div class="wb-settings-group"></div>
-                    <div class="wb-edit-row wb-edit-row-decorative">
+                    <div class="wb-edit-row wb-edit-row-static">
                         <span class="wb-edit-label">${I18n.t('weibo.edit_field_register', '注册时间')}</span>
                         <span class="wb-edit-value">${new Date(acc.createdAt).toISOString().slice(0, 10)}</span>
                     </div>
@@ -1742,6 +2220,12 @@ CONTENT: [评论本文]
                     const v = prompt(I18n.t('weibo.edit_prompt_bio', '请输入简介（可选）'), acc.bio || '');
                     if (v === null) return;
                     acc.bio = v;
+                } else if (this._EDIT_DISPLAY_FIELDS[field]) {
+                    // 性别 / 生日 / 家乡 / 感情状态：只用于显示；清空 = 回到「未设置」
+                    const [key, i18nKey, fb] = this._EDIT_DISPLAY_FIELDS[field];
+                    const v = prompt(I18n.t(i18nKey, fb), acc[key] || '');
+                    if (v === null) return;
+                    acc[key] = v.trim().slice(0, 30);
                 }
                 Utils.saveData();
                 this._closeSubScreen('wbEditProfileModal');
@@ -1755,9 +2239,14 @@ CONTENT: [评论本文]
             };
         });
 
-        document.querySelectorAll('#wbEditProfileModal .wb-edit-row-decorative').forEach(row => {
-            row.onclick = () => Utils.showToast(I18n.t('weibo.toast_decorative', '仿真字段、暂不可编辑'));
-        });
+    },
+
+    // 资料页可改的展示字段：data-field → [账号字段名, 输入框提示 key, 兜底文案]
+    _EDIT_DISPLAY_FIELDS: {
+        gender: ['gender', 'weibo.edit_prompt_gender', '请输入性别'],
+        birthday: ['birthday', 'weibo.edit_prompt_birthday', '请输入生日'],
+        hometown: ['hometown', 'weibo.edit_prompt_hometown', '请输入家乡'],
+        relation: ['relationStatus', 'weibo.edit_prompt_relation', '请输入感情状态'],
     },
 
     // 兼容旧 alias（向后兼容、避免外部其他调用）
@@ -1767,11 +2256,18 @@ CONTENT: [评论本文]
 
     // ========== Composer + 草稿箱 ==========
 
-    openComposer(editId = null) {
+    // opts.repostOf：转发时被转的那条微博 id（草稿里存着的也会带回来）
+    openComposer(editId = null, opts = {}) {
         const wd = AppState.data.weiboData;
         const acc = this._getCurrentAccount();
         if (!acc) return;
         const editing = editId ? (wd.drafts || []).find(d => d.id === editId) : null;
+        const repostOf = (opts && opts.repostOf) || editing?.repostOf || null;
+        const repostSrc = repostOf ? this._findAnyPost(repostOf) : null;
+        // 被转的那条已经不在了（草稿里留着的旧引用）：当普通微博写
+        const repostPreview = repostSrc
+            ? `<div class="wb-comp-repost-preview">${this._renderPostBody(Object.assign({ type: 'repost', content: '' }, this._repostPreviewFields(repostSrc)))}</div>`
+            : '';
 
         // 仿真真微博 composer 全屏页面（IMG_1593 风格）
         const initialText = editing ? this._escapeHtml(editing.content) : '';
@@ -1788,8 +2284,9 @@ CONTENT: [评论本文]
                     </button>
                 </div>
                 <div class="wb-comp-area">
-                    <textarea id="wbCompText" class="wb-comp-textarea" placeholder="${I18n.t('weibo.compose_placeholder', '写点什么...')}">${initialText}</textarea>
-                    <div class="wb-comp-image-grid">
+                    <textarea id="wbCompText" class="wb-comp-textarea" placeholder="${repostSrc ? I18n.t('weibo.compose_repost_placeholder', '说说分享心得...') : I18n.t('weibo.compose_placeholder', '写点什么...')}">${initialText}</textarea>
+                    ${repostPreview}
+                    <div class="wb-comp-image-grid"${repostSrc ? ' style="display:none"' : ''}>
                         <div class="wb-comp-image-plus">
                             <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="#bbb" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                         </div>
@@ -1823,7 +2320,7 @@ CONTENT: [评论本文]
                     </button>
                     <div class="wb-comp-toolbar-spacer"></div>
                     <span class="wb-comp-count" id="wbCompCount">0</span>
-                    <input type="hidden" id="wbCompType" value="${editing?.type || 'text'}">
+                    <input type="hidden" id="wbCompType" value="${repostSrc ? 'repost' : this._escapeHtml(editing?.type === 'repost' ? 'text' : (editing?.type || 'text'))}">
                     <button class="wb-comp-draft-btn" id="wbCompDraft" aria-label="save draft">${I18n.t('weibo.compose_save_draft_short', '草稿')}</button>
                 </div>
         `;
@@ -1839,8 +2336,9 @@ CONTENT: [评论本文]
         }
 
         document.getElementById('wbCompCancel').onclick = () => this._closeComposer();
-        document.getElementById('wbCompSubmit').onclick = () => this._submitPost(editId);
-        document.getElementById('wbCompDraft').onclick = () => this._saveDraft(editId);
+        const repostId = repostSrc ? repostSrc.id : null;
+        document.getElementById('wbCompSubmit').onclick = () => this._submitPost(editId, repostId);
+        document.getElementById('wbCompDraft').onclick = () => this._saveDraft(editId, repostId);
 
         // 仿真工具按钮（图片 / 九宫格 / @ / # / 表情）— 暂占位
         document.querySelectorAll('#wbComposer .wb-comp-tool').forEach(btn => {
@@ -1876,12 +2374,54 @@ CONTENT: [评论本文]
         this._closeSubScreen('wbComposer');
     },
 
-    _submitPost(editId = null) {
-        const text = document.getElementById('wbCompText').value.trim();
+    // 存档或搜索临时池里找一条微博
+    _findAnyPost(postId) {
+        if (!postId) return null;
+        return (AppState.data.weiboData?.posts || []).find(p => p.id === postId)
+            || (this._searchResults || []).find(p => p.id === postId) || null;
+    },
+
+    // 转发一条微博时新博的转发字段：被转的本身是转发 → 它进转发链、原博沿用它的原博；否则直接指向它
+    // 发微博页的转发预览：原博还只在搜索结果里（没进存档）时，_renderPostBody 按 id 找不到它，
+    // 这里改用原博自己的作者和正文显示（只用于预览，发布时照旧先存进存档）
+    _repostPreviewFields(src) {
+        const f = this._buildRepostFields(src);
+        const posts = AppState.data.weiboData?.posts || [];
+        if (f.repostId && !posts.some(p => p.id === f.repostId)) {
+            const o = this._findAnyPost(f.repostId);
+            if (o) {
+                f.repostQuote = { author: this._getPostAuthor(o)?.name || '?', content: o.content || '' };
+                f.repostId = null;
+            }
+        }
+        return f;
+    },
+
+    _buildRepostFields(src) {
+        if (!src) return { repostId: null, repostQuote: null, repostChain: [] };
+        if (src.type === 'repost') {
+            const srcAuthor = this._getPostAuthor(src);
+            const chain = [{ author: srcAuthor?.name || '?', content: src.content || '' }].concat(src.repostChain || []);
+            return {
+                repostId: src.repostId || null,
+                repostQuote: src.repostId ? null : (src.repostQuote || null),
+                repostChain: chain
+            };
+        }
+        return { repostId: src.id, repostQuote: null, repostChain: [] };
+    },
+
+    _submitPost(editId = null, repostOf = null) {
+        let text = document.getElementById('wbCompText').value.trim();
+        // 转发可以不写字（原平台默认「转发微博」）
+        if (!text && repostOf) text = I18n.t('weibo.repost_default_text', '转发微博');
         if (!text) { Utils.showToast(I18n.t('weibo.compose_empty', '内容不能为空')); return; }
-        const type = document.getElementById('wbCompType').value;
         const wd = AppState.data.weiboData;
         const accId = wd.currentAccountId;
+        // 被转的那条：搜索结果先存进存档（转发要指向存档里的原博）
+        const repostSrc = repostOf ? this._ensurePostStored(repostOf) : null;
+        const type = repostSrc ? 'repost' : document.getElementById('wbCompType').value;
+        const repostFields = repostSrc ? this._buildRepostFields(repostSrc) : { repostId: null, repostQuote: null, repostChain: [] };
 
         const post = {
             id: 'w_' + this._uuid(),
@@ -1892,8 +2432,9 @@ CONTENT: [评论本文]
             type,
             longContent: type === 'long' ? text : null,
             lofterLinkSlug: type === 'long' ? this._genShortSlug() : null,
-            repostId: null,
-            repostQuote: null,
+            repostId: repostFields.repostId,
+            repostQuote: repostFields.repostQuote,
+            repostChain: repostFields.repostChain,
             topicIds: this._extractTopicIds(text),
             mentionedAccountIds: [],
             stats: { likes: 0, comments: 0, reposts: 0 },
@@ -1903,6 +2444,10 @@ CONTENT: [评论本文]
         };
 
         wd.posts.unshift(post);
+        if (repostSrc) {
+            repostSrc.stats = repostSrc.stats || { likes: 0, comments: 0, reposts: 0 };
+            repostSrc.stats.reposts = (repostSrc.stats.reposts || 0) + 1;
+        }
 
         if (editId) {
             wd.drafts = (wd.drafts || []).filter(d => d.id !== editId);
@@ -1913,6 +2458,10 @@ CONTENT: [评论本文]
         Utils.showToast(I18n.t('weibo.compose_published', '已发布'));
         this.renderProfile();
         this.renderHome();
+        this._rerenderSubScreenInPlace('wbPersonalModal', () => this.openPersonalPage());
+
+        // 转发不触发后台 NPC 互动
+        if (repostSrc) return post;
 
         // 触发 NPC 互动反应 —— 用户手动切到官方账号发博触发粉丝高反应（70%）、普通账号正常互动
         const acc = this._getCurrentAccount();
@@ -1921,19 +2470,24 @@ CONTENT: [评论本文]
         } else {
             this._triggerInteractionsForUserPost(post);
         }
+        return post;
     },
 
-    _saveDraft(editId = null) {
-        const text = document.getElementById('wbCompText').value.trim();
+    _saveDraft(editId = null, repostOf = null) {
+        let text = document.getElementById('wbCompText').value.trim();
+        if (!text && repostOf) text = I18n.t('weibo.repost_default_text', '转发微博');
         if (!text) { Utils.showToast(I18n.t('weibo.compose_empty', '内容不能为空')); return; }
         const type = document.getElementById('wbCompType').value;
         const wd = AppState.data.weiboData;
+        // 转发草稿要能找回被转的那条：搜索结果先存进存档
+        if (repostOf) this._ensurePostStored(repostOf);
 
         if (editId) {
             const existing = (wd.drafts || []).find(d => d.id === editId);
             if (existing) {
                 existing.content = text;
                 existing.type = type;
+                existing.repostOf = repostOf || null;
                 existing.updatedAt = Date.now();
             }
         } else {
@@ -1942,6 +2496,7 @@ CONTENT: [评论本文]
                 id: 'wd_' + this._uuid(),
                 content: text,
                 type,
+                repostOf: repostOf || null,
                 createdAt: Date.now(),
                 updatedAt: Date.now()
             });
@@ -2045,7 +2600,7 @@ CONTENT: [评论本文]
                     <div class="wb-modal-title">${I18n.t('weibo.account_title', '账号管理')}</div>
                     <span style="width:28px;"></span>
                 </div>
-                <div class="wb-modal-body" style="padding:0; background:#f5f5f5;">
+                <div class="wb-modal-body wb-modal-body-gray" style="padding:0;">
                     <div class="wb-acc-section-title">${I18n.t('weibo.account_personal', '个人账户')}</div>
                     ${(wd.accounts || []).map(a => `
                         <div class="wb-acc-item ${a.id === wd.currentAccountId ? 'active' : ''}" data-acc-id="${a.id}">
@@ -2170,7 +2725,7 @@ CONTENT: [评论本文]
             const hot = wd.hotsearch || [];
             const entries = `
                 <div class="wb-quick-entries">
-                    <div class="wb-quick-circle">
+                    <div class="wb-quick-circle wb-quick-link" data-entry="popular">
                         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
                         <span>${I18n.t('weibo.entry_ranking', '榜单')}</span>
                     </div>
@@ -2178,7 +2733,7 @@ CONTENT: [评论本文]
                         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
                         <span>${I18n.t('weibo.entry_city', '同城')}</span>
                     </div>
-                    <div class="wb-quick-circle">
+                    <div class="wb-quick-circle wb-quick-link" data-entry="topic">
                         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
                         <span>${I18n.t('weibo.entry_topic_plaza', '超话社区')}</span>
                     </div>
@@ -2193,17 +2748,21 @@ CONTENT: [评论本文]
                     </div>
                     <div class="wb-hot-list">
                         ${hot.slice(0, 10).map((h, i) => `
-                            <div class="wb-hot-item" data-hot-title="${this._escapeHtml(h.title)}">
+                            <div class="wb-hot-item" data-hot-title="${this._escapeHtml(h.title)}" data-hot-type="${this._escapeHtml(h.type || '')}">
                                 <span class="wb-hot-rank ${i < 3 ? 'top' : ''}">${i + 1}</span>
                                 <span class="wb-hot-title">${this._escapeHtml(h.title)}</span>
-                                ${h.tag ? `<span class="wb-hot-tag wb-hot-tag-${h.tag}">${h.tag === 'hot' ? I18n.t('weibo.hot_tag_hot', '热') : h.tag === 'new' ? I18n.t('weibo.hot_tag_new', '新') : I18n.t('weibo.hot_tag_boom', '爆')}</span>` : ''}
+                                ${this._HOT_TAGS.includes(h.tag) ? `<span class="wb-hot-tag wb-hot-tag-${h.tag}">${h.tag === 'hot' ? I18n.t('weibo.hot_tag_hot', '热') : h.tag === 'new' ? I18n.t('weibo.hot_tag_new', '新') : I18n.t('weibo.hot_tag_boom', '爆')}</span>` : ''}
                             </div>
                         `).join('')}
                     </div>
                 `;
             container.innerHTML = entries + hotsearchHtml;
             container.querySelectorAll('.wb-hot-item').forEach(el => {
-                el.onclick = () => this.openSearch(el.dataset.hotTitle);
+                el.onclick = () => this.openSearch(el.dataset.hotTitle, el.dataset.hotType || null);
+            });
+            // 快捷入口：榜单 → 「热门」子标签（按赞数排的那一页）；超话社区 → 「超话」子标签
+            container.querySelectorAll('.wb-quick-link').forEach(el => {
+                el.onclick = () => this._openDiscoverSub(el.dataset.entry);
             });
         } else if (sub === 'popular') {
             const posts = (wd.posts || []).slice().sort((a, b) => (b.stats?.likes || 0) - (a.stats?.likes || 0));
@@ -2285,13 +2844,19 @@ CONTENT: [评论本文]
         const topic = (wd.topics || []).find(t => t.id === topicId);
         if (!topic) return;
         this._currentTopicId = topicId; // v2.73.10: 记录当前打开的 topic、_handleLike 可用来重渲
-        const posts = (wd.posts || []).filter(p => (p.topicIds || []).includes(topic.name) || (p.topicIds || []).includes(topicId));
+        const posts = (wd.posts || []).filter(p => this._postInTopic(p, topic));
         const isFollowed = (wd.followedTopicIds || []).includes(topicId);
 
-        const emptyHtml = `<div class="wb-empty wb-topic-empty-state" id="wbTopicEmptyState">${I18n.t('weibo.topic_seeding', '正在加载该超话内容...')}</div>`;
-        const feedHtml = posts.length > 0
+        // 帖子不够时给一个按钮、用户点了才生成（不再进超话就自动调模型）
+        const canSeed = posts.length < 3 && (wd.fanFriends || []).length > 0;
+        const seeding = Utils.isLocked(this._topicSeedLockKey(topicId));
+        const seedBtnHtml = canSeed
+            ? `<div class="wb-detail-more-wrap"><button class="wb-detail-more-btn" id="wbTopicSeedBtn"${seeding ? ' disabled' : ''}>${seeding ? I18n.t('weibo.detail_loading_more', '生成中…') : I18n.t('weibo.topic_seed_btn', '＋ 加载更多帖子')}</button></div>`
+            : '';
+        const emptyHtml = `<div class="wb-empty wb-topic-empty-state" id="wbTopicEmptyState">${I18n.t('weibo.topic_empty_posts', '该超话还没有微博')}</div>`;
+        const feedHtml = (posts.length > 0
             ? posts.map(p => this._renderPostCard(p)).join('')
-            : emptyHtml;
+            : emptyHtml) + seedBtnHtml;
 
         const inner = `
             <div class="wb-modal-bar">
@@ -2327,79 +2892,79 @@ CONTENT: [评论本文]
             this.openTopic(topicId);
         };
         this._bindCardActions(node);
-
-        // lazy seed：帖子数 < 3 时单 LLM 请求拿一批该超话内的博文（NPC 池有 + 没在 lazy seeding 中）
-        if (posts.length < 3 && (wd.fanFriends || []).length > 0 && !this._lazySeedingTopics?.[topicId]) {
-            this._lazySeedTopicPosts(topicId);
-        } else if (posts.length === 0) {
-            // 没 NPC 池就显示常规 empty
-            const empty = document.getElementById('wbTopicEmptyState');
-            if (empty) empty.textContent = I18n.t('weibo.topic_empty_posts', '该超话还没有微博');
-        }
+        const seedBtn = document.getElementById('wbTopicSeedBtn');
+        if (seedBtn) seedBtn.onclick = () => this._seedTopicByUser(topicId);
     },
 
-    // 超话内 lazy seed：用户点进去时按需拉一批该话题的博文（in-flight guard 防重复触发）
-    // 单 LLM 请求拿 3-5 条博文、复用批量 prompt 同款 ---WEIBO--- 分隔 + REPLY、prompt 强制 topicIds 含该 topic
-    async _lazySeedTopicPosts(topicId) {
-        this._lazySeedingTopics = this._lazySeedingTopics || {};
-        if (this._lazySeedingTopics[topicId]) return;
-        this._lazySeedingTopics[topicId] = true;
+    _topicSeedLockKey(topicId) {
+        return 'weibo-topic-seed-' + topicId;
+    },
 
-        try {
-            const wd = AppState.data.weiboData;
-            const topic = (wd.topics || []).find(t => t.id === topicId);
-            if (!topic) return;
-            const allNpcs = (wd.fanFriends || []).filter(f => f.type !== 'official');
-            if (allNpcs.length === 0) return;
-
-            // 按 topic.type 偏向挑 NPC：CP 超话偏 cp_fan / fan_writer、作品超话偏 daily_fan / info_station / fan_artist、角色超话偏 cp_fan / fan_writer / daily_fan
-            const preferredByType = {
-                cp: ['cp_fan', 'fan_writer', 'daily_fan'],
-                production: ['daily_fan', 'info_station', 'fan_artist', 'cp_fan'],
-                character: ['cp_fan', 'fan_writer', 'daily_fan']
-            };
-            const preferred = preferredByType[topic.type] || ['daily_fan', 'cp_fan', 'fan_writer'];
-            const weighted = allNpcs.filter(n => preferred.includes(n.type));
-            const pool = weighted.length >= 3 ? weighted : allNpcs;
-
-            const picks = this._pickDiverseNpcs(pool, 4);
-            if (picks.length === 0) return;
-
-            const prompt = this._buildTopicLazySeedPrompt(picks, topic);
-            const raw = await this._callLLM(prompt);
-            const blocks = this._parseWeiboBatch(raw, picks);
-            if (blocks.length === 0) return;
-
-            const posts = blocks.map(b => {
-                const post = this._buildPostFromBlock(b);
-                // 强制 topicIds 含该 topic（兜底、避免 LLM 漏写 #name#）
-                if (!post.topicIds.includes(topic.name) && !post.topicIds.includes(topicId)) {
-                    post.topicIds.push(topic.name);
-                }
-                return post;
-            });
-            posts.forEach(p => wd.posts.unshift(p));
-            Utils.saveData();
-
-            // 重渲染当前打开的超话页（如果用户还在该超话）
-            const feedEl = document.getElementById('wbTopicFeed');
-            if (feedEl && document.getElementById('wbTopicSubScreen')) {
-                const allPostsForTopic = (wd.posts || []).filter(p =>
-                    (p.topicIds || []).includes(topic.name) || (p.topicIds || []).includes(topicId)
-                );
-                feedEl.innerHTML = allPostsForTopic.map(p => this._renderPostCard(p)).join('')
-                    || `<div class="wb-empty">${I18n.t('weibo.topic_empty_posts', '该超话还没有微博')}</div>`;
-                const countEl = document.getElementById('wbTopicPostCount');
-                if (countEl) countEl.textContent = `${allPostsForTopic.length} ${I18n.t('weibo.topic_posts', '帖子')}`;
-                this._bindCardActions(feedEl);
+    // 超话页「加载更多帖子」：用户点了才调一次模型；生成完如果还在这个超话就重画
+    async _seedTopicByUser(topicId) {
+        const key = this._topicSeedLockKey(topicId);
+        let added = 0;
+        let failed = false;
+        const res = await Utils.withLock(key, async () => {
+            this._rerenderTopicIfOpen(topicId);   // 按钮置灰
+            try {
+                added = await this._lazySeedTopicPosts(topicId);
+            } catch (err) {
+                console.warn('[Weibo topic seed] failed', err);
+                failed = true;
             }
-        } catch (err) {
-            console.warn('[Weibo lazy seed topic] failed', err);
-            const empty = document.getElementById('wbTopicEmptyState');
-            if (empty) empty.textContent = I18n.t('weibo.topic_empty_posts', '该超话还没有微博');
-        } finally {
-            delete this._lazySeedingTopics[topicId]; // v2.73.10: 释放 key、之前用 false 标记每个进过的 topic 都留 key、字典随访问量累积
-        }
+        }, () => Utils.showToast(I18n.t('weibo.topic_seed_in_progress', '正在生成中、请稍候')));
+        if (!res.ran) return 0;
+        if (failed || added === 0) Utils.showToast(I18n.t('weibo.topic_seed_failed', '生成失败、请稍后重试'));
+        this._rerenderTopicIfOpen(topicId);
+        return added;
+    },
+
+    _rerenderTopicIfOpen(topicId) {
+        if (this._currentTopicId !== topicId) return;
+        this._rerenderSubScreenInPlace('wbTopicSubScreen', () => this.openTopic(topicId));
+    },
+
+    // 拉一批该超话的博文：单 LLM 请求拿 3-5 条、复用批量 prompt 同款 ---WEIBO--- 分隔 + REPLY、topicIds 兜底含该 topic
+    // 只由 _seedTopicByUser（用户点按钮）调用。返回新增条数
+    async _lazySeedTopicPosts(topicId) {
+        const wd = AppState.data.weiboData;
+        const topic = (wd.topics || []).find(t => t.id === topicId);
+        if (!topic) return 0;
+        let allNpcs = (wd.fanFriends || []).filter(f => f.type !== 'official');
+        // 周边闸门：官方没发周边时团长／代购没有业务可发（同 _generateNpcWeibos）
+        if (!this._getMerchGate().hasAnyGoods) allNpcs = allNpcs.filter(f => f.type !== 'group_organizer' && f.type !== 'daigou');
+        if (allNpcs.length === 0) return 0;
+
+        // 按 topic.type 偏向挑 NPC：CP 超话偏 cp_fan / fan_writer、作品超话偏 daily_fan / info_station / fan_artist、角色超话偏 cp_fan / fan_writer / daily_fan
+        const preferredByType = {
+            cp: ['cp_fan', 'fan_writer', 'daily_fan'],
+            production: ['daily_fan', 'info_station', 'fan_artist', 'cp_fan'],
+            character: ['cp_fan', 'fan_writer', 'daily_fan']
+        };
+        const preferred = preferredByType[topic.type] || ['daily_fan', 'cp_fan', 'fan_writer'];
+        const weighted = allNpcs.filter(n => preferred.includes(n.type));
+        const pool = weighted.length >= 3 ? weighted : allNpcs;
+
+        const picks = this._pickDiverseNpcs(pool, 4);
+        if (picks.length === 0) return 0;
+
+        const prompt = this._buildTopicLazySeedPrompt(picks, topic);
+        const raw = await this._callLLM(prompt);
+        const blocks = this._parseWeiboBatch(raw, picks);
+        if (blocks.length === 0) return 0;
+
+        const posts = blocks.map((b, i) => {
+            const post = this._buildPostFromBlock(b, i);
+            // 强制 topicIds 含该 topic（兜底、避免 LLM 漏写 #name#）
+            if (!post.topicIds.includes(topic.name) && !post.topicIds.includes(topicId)) {
+                post.topicIds.push(topic.name);
+            }
+            return post;
+        });
+        posts.forEach(p => wd.posts.unshift(p));
+        Utils.saveData();
+        return posts.length;
     },
 
     _buildTopicLazySeedPrompt(npcs, topic) {
@@ -2409,12 +2974,17 @@ CONTENT: [评论本文]
         const merchGate = this._getMerchGate();
 
         const npcLines = npcs.map((n, i) => {
-            const fc = n.followerCount || 0;
-            const replyCount = fc >= 10000 ? 6 : fc >= 3000 ? 5 : 4;
-            return `[N${i + 1}] ${n.name} (@${n.handle}) | type=${n.type} | 简介：${n.bio} | 偏好：${(n.contentTags || []).join('、')} | 期望评论数：${replyCount}`;
+            const tags = Array.isArray(n.contentTags) ? n.contentTags : [];
+            return `[N${i + 1}] ${n.name} (@${n.handle}) | type=${n.type} | 粉丝 ${n.followerCount || 0} | 简介：${n.bio} | 偏好：${tags.join('、')}`;
         }).join('\n');
 
-        return `你在模拟中国微博「${topic.name}」超话（${topicTypeLabel}）内部的讨论流、按下方 NPC 列表生成 ${npcs.length} 条聚焦于该超话主题的博文。
+        // 超话里已经有的帖：别再发重复的内容
+        const existing = (AppState.data.weiboData?.posts || []).filter(p => this._postInTopic(p, topic))
+            .slice(0, 6)
+            .map(p => `・${String(p.content || '').replace(/\n/g, ' ').slice(0, 40)}`);
+        const existingBlock = existing.length ? `\n【超话里已经有的帖（不要重复这些内容）】\n${existing.join('\n')}\n` : '';
+
+        return `你在模拟中国微博「${topic.name}」超话（${topicTypeLabel}）内部的讨论流、按下方 NPC 列表生成 ${npcs.length} 条发在这个超话里的博文。
 
 【超话信息】
 - 名称：${topic.name}
@@ -2425,25 +2995,19 @@ CONTENT: [评论本文]
 ${worldCtx}
 ${cp.productionName ? `主要作品：《${cp.productionName}》` : ''}
 ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
-
+${this._snsRulesBlock()}
 【NPC 列表】
 ${npcLines}
-
+${existingBlock}
 【内容要求】
-- 每条微博必须聚焦在「${topic.name}」这个超话的主题上、跟该超话相关（不要发跟超话无关的日常）
-- 每条博文必须带 #${topic.name}# 这个超话引用（作为 hashtag 形式出现在正文中）
-- 内容形式按 NPC type 多样：CP 粉抠糖 / 文手卡文或放片段 / 画手草稿或局部 / 日常粉随手感想 / 情报站客观搬运 等
+- 都是发在「${topic.name}」超话里的博文、和超话的主题有关；每个人按自己的 type、简介和偏好选不同的切入点
+- 画手（fan_artist）的博文会带一张配图、正文按配了图的样子写
 ${merchGate.promptGateText}
 
 【生态底色】
 - 中国微博、不是日本推特：半公开广场感、更吵、更碎、更快、情绪更外露
 - 不是营销号 / AI 总结 / 宣传文案 — 真实用户随手发
-- 允许活人情绪、各 NPC 选不同切入点、避免扎堆同一情绪
-- 长度由你按内容自主判断、短帖也是 baseline
-
-【用语策略】
-- 鼓励中文同人圈黑话 >= 圈内梗 >= 普通网络用语、具体用什么词由你按时效性自行判断、避开过气营销词
-- 标点可以非常规（「。。。」「！！！」「......」「？？」、emoji 自然散落不刻意）
+- 每个人的用语、标点、长短、情绪各不相同、短帖也是常态
 
 【底线】
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许低浓度阴阳对家 CP、但不指向具体 NPC 真名）
@@ -2451,18 +3015,19 @@ ${merchGate.promptGateText}
 
 【铁律】必须使用简体中文输出、严禁繁体字 / 日语 / 英语整句。
 
-【严格输出格式】对每个 NPC 用 ---WEIBO--- 分隔、含正文 + 按"期望评论数"生成的评论：
+【严格输出格式】对每个 NPC 用 ---WEIBO--- 分隔：
 ---WEIBO---
 TAG: [N1]
 CONTENT:
-[微博正文、必含 #${topic.name}# 引用]
-REPLY_1: [评论者昵称]|[评论]
-REPLY_2: [评论者昵称]|[评论]
-... (按 N1 的期望评论数生成)
+[微博正文]
+REPLY_1: [评论者昵称]|[简体中文评论]
+REPLY_2: [评论者昵称]|[简体中文评论]
+...
 ---WEIBO---
 TAG: [N2]
 ...
 
+评论数跟着博主热度和博文内容走、冷门的可以没有评论（那就不写 REPLY 行）；评论长短拉开、跟着帖子内容走。
 不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。`;
     },
 
@@ -2539,7 +3104,7 @@ TAG: [N2]
         }
 
         // v2.177.0 修 1-1：消息tab整体交互绑定 —— 通知项跳原博、感谢Ta回礼、私信项开会话
-        container.querySelectorAll('.wb-notif-item').forEach(el => {
+        container.querySelectorAll('.wb-notif-item, .wb-like-item').forEach(el => {
             el.onclick = () => this._openNotifTarget(el.dataset.id, el.dataset.kind);
         });
         container.querySelectorAll('.wb-notif-thanks').forEach(btn => {
@@ -2577,7 +3142,7 @@ TAG: [N2]
         if (!npc) return '';
         const post = (AppState.data.weiboData.posts || []).find(p => p.id === like.postId);
         return `
-            <div class="wb-like-item">
+            <div class="wb-like-item" data-id="${like.id}" data-kind="like">
                 <div class="wb-avatar" style="background:${npc.avatarColor}">${npc.name[0]}</div>
                 <div class="wb-like-body">
                     <div class="wb-notif-head">
@@ -2633,12 +3198,14 @@ TAG: [N2]
 
     // ========== v2.177.0 修 1-1：消息tab交互 ==========
 
-    // 通知项（@我的/评论）点击 → 跳原博文详情；博文已不存在则 toast 兜底
+    // 通知项（@我的/评论/赞）点击 → 跳原博文详情；博文已不存在则 toast 兜底
     _openNotifTarget(id, kind) {
         if (!id) return;
         const wd = AppState.data.weiboData;
         const notif = wd?.notifications || {};
-        const list = kind === 'mention' ? (notif.mentions || []) : (notif.comments || []);
+        const list = kind === 'mention' ? (notif.mentions || [])
+            : kind === 'like' ? (notif.likes || [])
+            : (notif.comments || []);
         const item = list.find(i => i.id === id);
         if (!item) return;
         const postExists = item.postId && (
@@ -2789,7 +3356,7 @@ TAG: [N2]
 
         let reply = null;
         try {
-            reply = await this._generateNpcDmReply(npc, userText).catch(() => null);
+            reply = await this._generateNpcDmReply(npc, userText, dm).catch(() => null);
         } finally {
             const remaining = (this._dmReplyPending.get(dmId) || 1) - 1;
             if (remaining <= 0) this._dmReplyPending.delete(dmId);
@@ -2812,22 +3379,63 @@ TAG: [N2]
         if (this.currentTab === 'notif') this.renderNotif();
     },
 
-    _generateNpcDmReply(npc, userText) {
-        const prompt = `你是中国微博用户「${npc.name}」(@${npc.handle})、简介：${npc.bio}。
-对方通过私信对你说：「${userText.slice(0, 200)}」
-请生成一句 5-40 字的私信回复、语气自然、贴合你的人设。
+    // dm：会话对象。带最近几条前文；NPC 主动私信时记过是哪条微博（dm.postId），一起给
+    async _generateNpcDmReply(npc, userText, dm = null) {
+        const wd = AppState.data.weiboData || {};
+        const worldCtx = this._getWorldContext();
+        const tags = Array.isArray(npc.contentTags) ? npc.contentTags : [];
+        const history = ((dm && dm.messages) || [])
+            .filter(m => !m._loading && m.content)
+            .slice(-9, -1)   // 最后一条是这次对方说的话，单独给
+            .map(m => `${m.from === 'me' ? '对方' : '你'}：${String(m.content).replace(/\n/g, ' ').slice(0, 120)}`);
+        const srcPost = dm && dm.postId ? (wd.posts || []).find(p => p.id === dm.postId) : null;
+        const prompt = `你是中国微博用户「${npc.name}」(@${npc.handle})、type=${npc.type || 'daily_fan'}、简介：${npc.bio}${tags.length ? '、偏好：' + tags.join('、') : ''}。
+
+【世界观】
+${worldCtx || '（未设定）'}
+${(typeof Utils !== 'undefined' && Utils.PROMPTS) ? Utils.PROMPTS.infoAccessRule() : ''}（以上日文段落是内容约束、输出仍用简体中文。）
+${this._getMerchGate().promptGateText}
+${srcPost ? `你是看了对方这条微博来私信的：${String(srcPost.content || '').replace(/\n/g, ' ').slice(0, 150)}\n` : ''}${history.length ? `【之前的私信】\n${history.join('\n')}\n` : ''}
+对方刚通过私信对你说：「${userText.slice(0, 200)}」
+请回一条私信、语气自然、贴合你的人设、接得上前面的对话。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
 直接输出回复文字、不要引号、不要 prefix。`;
-        return this._callLLM(prompt, { temperature: 0.9, maxTokens: 200 });
+        const raw = await this._callLLM(prompt, { temperature: 0.9 });
+        return this._cleanShortReply(raw, npc.name);
     },
 
     // ========== Phase 2: NPC 池 + 种子播种 ==========
 
+    // 世界观用中性口径（不带【论坛规则】和写给论坛 NPC 的讨论指示；世界书／剧情时间线／官方情报照旧）
     _getWorldContext() {
         if (typeof Forum !== 'undefined' && Forum.getWorldContext) {
-            return Forum.getWorldContext() || '';
+            return Forum.getWorldContext({ audience: 'magazine' }) || '';
         }
         return AppState.data.broadcast?.worldSetting || '';
+    },
+
+    // 发帖／评论类提示词共用：防剧透规则（'sns' 口径）＋近期动向。两段原文是日语，附一句说明
+    _snsRulesBlock() {
+        const rule = (typeof Utils !== 'undefined' && Utils.PROMPTS) ? Utils.PROMPTS.infoAccessRule('sns') : '';
+        const evt = (typeof Utils !== 'undefined' && Utils.getEventContextPrompt) ? Utils.getEventContextPrompt(5) : '';
+        if (!rule && !evt) return '';
+        return `${rule}${evt}（以上日文段落是内容约束和参考信息、输出语言仍按下方要求。）\n`;
+    },
+
+    // 用户本人发的博（不是 NPC、不是搜索结果）：评论区不能让 AI 替博主回复
+    _isUserPost(post) {
+        return !!post && !post.npcId && post.source !== 'search' && !post._fromSearch && !!post.accountId;
+    },
+
+    // 超话名与帖子话题标签对齐：作品超话名带书名号《》、正文里常写成 #作品名#
+    _topicKey(name) {
+        return String(name || '').replace(/^《|》$/g, '').trim();
+    },
+    _postInTopic(p, topic) {
+        const ids = p.topicIds || [];
+        if (ids.includes(topic.name) || ids.includes(topic.id)) return true;
+        const key = this._topicKey(topic.name);
+        return !!key && ids.some(t => this._topicKey(t) === key);
     },
 
     async _maybeSeedWeiboNpcs() {
@@ -2850,7 +3458,9 @@ TAG: [N2]
 
         this._seedingNpcs = true;
         try {
-            await this._seedWeiboNpcs(8);
+            const added = await this._seedWeiboNpcs(8);
+            // 一个都没建成：不报成功、不标已完成（下次进来会重试）
+            if (!added) throw new Error(I18n.t('weibo.seed_empty', '没能生成中文圈 NPC、请稍后重试'));
             wd._seededInitial = true;
             Utils.saveData();
             const actualCount = (wd.fanFriends || []).length;
@@ -2869,7 +3479,7 @@ TAG: [N2]
         const prompt = `请生成 ${count} 个中国微博平台的同人圈用户（NPC）、覆盖以下 7 类（每类至少 1 个、最多 2 个）：
 
 1. fan_writer（同人文手）— 在 lofter / 微博上发同人文
-2. fan_artist（同人画手）— 占位、生成 1 个即可
+2. fan_artist（同人画手）
 3. group_organizer（拼团组织者）— 开周边盲盒拼团
 4. daigou（代购）— 日本同人圈周边代购
 5. info_station（情报站）— 搬运官方动向 / 周边发售
@@ -2878,13 +3488,14 @@ TAG: [N2]
 
 世界观背景：${worldCtx}
 ${cp.productionName ? `主要作品：《${cp.productionName}》` : ''}
-${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
-
+${cp.cpNickname ? `主要 CP（官配）：${cp.cpNickname}` : ''}
+${this._snsRulesBlock()}
 要求：
-- 微博昵称带中文特色（可含表情符号 / 下划线 / 数字 / 萌系后缀）
+- 微博昵称是中文圈常见的样子、彼此风格不同
 - handle 格式：拼音 / 英文短词
-- bio 一句话（10-30 字、温和友好、聚焦同人圈兴趣）
-- contentTags 数组、3-5 个 CP / 主题词
+- bio 一句话（10-30 字）、按这个人的账号类型和性格来写
+- contentTags 数组、3-5 个、写这个人具体偏好什么（不只是 CP 名）
+- 这些人只看过已公开的剧情和官方信息、简介和偏好里不要出现世界观里尚未公开的设定
 - followerCount 粉丝数（fan_writer 1000-50000 / cp_fan 500-30000 / daily_fan 100-5000 / 其他类似）
 
 输出严格 JSON 数组、每个元素：
@@ -2902,28 +3513,16 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
 
         const response = await this._callLLM(prompt);
         const npcs = this._parseNpcsJson(response);
-
+        const wd = AppState.data.weiboData;
+        if (!Array.isArray(wd.fanFriends)) wd.fanFriends = [];
+        const existingNames = new Set(wd.fanFriends.map(f => f.name));
+        let added = 0;
         npcs.forEach(n => {
-            if (!n.name || !n.type) return;
-            AppState.data.weiboData.fanFriends.push({
-                id: 'wfan_' + this._uuid(),
-                name: n.name,
-                handle: n.handle || ('user_' + this._uuid().slice(0, 6)),
-                bio: n.bio || '',
-                avatarColor: this._randomAccountColor(),
-                type: n.type,
-                contentTags: n.contentTags || [],
-                followed: false,
-                verified: false,
-                followerCount: n.followerCount || 1000,
-                lofterHandle: n.type === 'fan_writer' ? n.handle : null,
-                writingStyleId: null,
-                writingStyle: '',
-                officialRole: null,
-                officialCharId: null,
-                officialCharName: null,
-                createdAt: Date.now()
-            });
+            const rec = this._buildNpcRecord(n);
+            if (!rec || existingNames.has(rec.name)) return;   // 未知 type／重名 → 跳过
+            existingNames.add(rec.name);
+            wd.fanFriends.push(rec);
+            added++;
         });
         Utils.saveData();
         // v2.73.10: 跨模块 P1 — 新 NPC push 后让 lofter 自己补 lofter:{} 子字段（idempotent）
@@ -2931,7 +3530,42 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
         if (typeof Lofter !== 'undefined' && Lofter._migrateExistingNpcs) {
             Lofter._migrateExistingNpcs();
         }
-        console.log(`[Weibo seed] created ${npcs.length} NPCs`);
+        console.log(`[Weibo seed] created ${added} NPCs`);
+        return added;
+    },
+
+    _NPC_TYPES: ['fan_writer', 'fan_artist', 'group_organizer', 'daigou', 'info_station', 'daily_fan', 'cp_fan'],
+
+    // 模型给的一条账号 → 存档里的 NPC 对象（种子和补号共用）。type 不认识返回 null；字段类型在这里校正
+    _buildNpcRecord(n) {
+        if (!n || typeof n !== 'object') return null;
+        const name = String(n.name || '').trim();
+        const type = String(n.type || '').trim();
+        if (!name || !this._NPC_TYPES.includes(type)) return null;
+        const handle = String(n.handle || '').trim().replace(/^@/, '') || ('user_' + this._uuid().slice(0, 6));
+        const tags = Array.isArray(n.contentTags)
+            ? n.contentTags.map(t => String(t).trim()).filter(Boolean)
+            : String(n.contentTags || '').split(/[、,，\s]+/).map(t => t.trim()).filter(Boolean);
+        const fc = parseInt(String(n.followerCount ?? '').replace(/[^\d]/g, ''), 10);
+        return {
+            id: 'wfan_' + this._uuid(),
+            name,
+            handle,
+            bio: String(n.bio || ''),
+            avatarColor: this._randomAccountColor(),
+            type,
+            contentTags: tags,
+            followed: false,
+            verified: false,
+            followerCount: Number.isFinite(fc) && fc > 0 ? fc : 1000,
+            lofterHandle: type === 'fan_writer' ? handle : null,
+            writingStyleId: null,
+            writingStyle: '',
+            officialRole: null,
+            officialCharId: null,
+            officialCharName: null,
+            createdAt: Date.now()
+        };
     },
 
     // v2.211.0 NPC 补充生成——lofter「文手·NPC 管理」的「AI 补充一批」入口调用。
@@ -2946,7 +3580,10 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
         }
         const cp = AppState.data.broadcast?.cpSettings || {};
         if (!Array.isArray(wd.fanFriends)) wd.fanFriends = [];
-        const existing = wd.fanFriends.map(f => `${f.name}（${f.type}）`).join('、') || '（目前圈子是空的）';
+        const existing = wd.fanFriends.map(f => {
+            const tags = Array.isArray(f.contentTags) ? f.contentTags.join('、') : '';
+            return `・${f.name}（${f.type}）${f.bio ? '：' + f.bio : ''}${tags ? '｜偏好：' + tags : ''}`;
+        }).join('\n') || '（目前圈子是空的）';
 
         const prompt = `请生成 ${count} 个中国微博平台的同人圈用户（NPC）、作为现有圈子的新面孔补充进来。
 
@@ -2958,15 +3595,17 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
 
 世界观背景：${worldCtx}
 ${cp.productionName ? `主要作品：《${cp.productionName}》` : ''}
-${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
-
-圈子里已有这些人（新 NPC 严禁与他们重名、人设避免雷同）：${existing}
+${cp.cpNickname ? `主要 CP（官配）：${cp.cpNickname}` : ''}
+${this._snsRulesBlock()}
+圈子里已有这些人（新 NPC 严禁与他们重名、人设避免雷同）：
+${existing}
 
 要求：
-- 微博昵称带中文特色（可含表情符号 / 下划线 / 数字 / 萌系后缀）
+- 微博昵称是中文圈常见的样子、彼此风格不同
 - handle 格式：拼音 / 英文短词
-- bio 一句话（10-30 字、温和友好、聚焦同人圈兴趣）
-- contentTags 数组、3-5 个 CP / 主题词
+- bio 一句话（10-30 字）、按这个人的账号类型和性格来写
+- contentTags 数组、3-5 个、写这个人具体偏好什么（不只是 CP 名）
+- 这些人只看过已公开的剧情和官方信息、简介和偏好里不要出现世界观里尚未公开的设定
 - followerCount 粉丝数（fan_writer 1000-50000 / cp_fan 500-30000 / 其他类似）
 
 输出严格 JSON 数组、每个元素：
@@ -2984,33 +3623,13 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
 
         const response = await this._callLLM(prompt);
         const npcs = this._parseNpcsJson(response);
-        const validTypes = ['fan_writer', 'fan_artist', 'group_organizer', 'daigou', 'info_station', 'daily_fan', 'cp_fan'];
         const existingNames = new Set(wd.fanFriends.map(f => f.name));
         let added = 0;
         npcs.forEach(n => {
-            if (!n.name || !n.type) return;
-            if (!validTypes.includes(n.type)) return;      // LLM 给出未知 type → 跳过
-            if (existingNames.has(n.name)) return;          // 代码级去重兜底（prompt 之外再挡一层）
-            existingNames.add(n.name);
-            wd.fanFriends.push({
-                id: 'wfan_' + this._uuid(),
-                name: n.name,
-                handle: n.handle || ('user_' + this._uuid().slice(0, 6)),
-                bio: n.bio || '',
-                avatarColor: this._randomAccountColor(),
-                type: n.type,
-                contentTags: n.contentTags || [],
-                followed: false,
-                verified: false,
-                followerCount: n.followerCount || 1000,
-                lofterHandle: n.type === 'fan_writer' ? n.handle : null,
-                writingStyleId: null,
-                writingStyle: '',
-                officialRole: null,
-                officialCharId: null,
-                officialCharName: null,
-                createdAt: Date.now()
-            });
+            const rec = this._buildNpcRecord(n);           // LLM 给出未知 type → null 跳过
+            if (!rec || existingNames.has(rec.name)) return; // 代码级去重兜底（prompt 之外再挡一层）
+            existingNames.add(rec.name);
+            wd.fanFriends.push(rec);
             added++;
         });
         Utils.saveData();
@@ -3023,17 +3642,23 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
 
     _parseNpcsJson(text) {
         if (!text) return [];
-        let s = text.trim();
-        const m1 = s.match(/```json\s*([\s\S]*?)```/) || s.match(/```\s*([\s\S]*?)```/);
+        let s = String(text).trim();
+        const m1 = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
         if (m1) s = m1[1].trim();
-        const m2 = s.match(/\[[\s\S]*\]/);
+        // 先找「对象数组」的骨架，避开说明文字里散落的方括号
+        const m2 = s.match(/\[\s*\{[\s\S]*\}\s*,?\s*\]/) || s.match(/\[[\s\S]*\]/);
         if (m2) s = m2[0];
         try {
             const arr = JSON.parse(s);
             return Array.isArray(arr) ? arr : [];
-        } catch (err) {
-            console.warn('[Weibo] parse NPCs JSON failed', err);
-            return [];
+        } catch (_) {
+            try {
+                const arr2 = JSON.parse(s.replace(/,\s*([}\]])/g, '$1'));   // 尾逗号
+                return Array.isArray(arr2) ? arr2 : [];
+            } catch (err) {
+                console.warn('[Weibo] parse NPCs JSON failed', err);
+                return [];
+            }
         }
     },
 
@@ -3130,25 +3755,29 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
         });
 
         const typeSpec = {
-            fan_writer: '同人文手 — 卡文碎碎念 / 深夜放片段 / 被原作一句台词创到 / 说自己改了三遍开头 / 发更新但很心虚 / 偶尔自宣 lofter 新作（不必每次）。允许短、允许只放一句、允许很丧',
-            fan_artist: '同人画手 — 草稿、色块、手癖、赶稿、画不出脸、只放局部、说晚点发、画废了开始摆烂。允许很短甚至几个字',
-            group_organizer: '拼团团长 — 价格、截止日、余量、排单、补款、评论区蹲、报名截止、催补款。语气允许疲惫或公事公办、允许偶尔骂跑单的或者混进来的黄牛。不要永远客客气气',
-            daigou: '代购 — 一半时间发代购消息（库存、汇率、到货、截单、邮费、瑕疵说明、不热情、像真在做单子）；剩下混自己的生活（日本好吃的 / 好玩的展子 / 自己看的番剧 / 偶尔骂插队黄牛 / 吐槽日本官方限购 / 抱怨跑单的）。【必须】带 1-2 个 #作品名# 或 #角色名# 超话引用（真实代购就这样宣传）',
-            info_station: '同人圈情报搬运站 — 客观陈述、【情报】或【官方】前缀、含来源（「来自官方推特 / 制作公司公告 / 杂志专访」）、信息密度大、不掺感情、提 1-2 个具体细节',
-            daily_fan: '普通粉丝 — 生活和作品混在一起：上班路上刷到 / 吃饭突然想起 / 下课看一眼 / 地铁信号差才看到。30% 允许完全跑题（午餐 / 加班 / 猫狗 / 工作小确幸 / 突然破防）、不带 CP / 角色',
-            cp_fan: 'CP 粉 — 抠糖 / 新粉求补课 / 老粉复健 / 突然被某个动作击中 / 整理粮单。**允许低浓度阴阳对家 CP**（用 CP 名 / 作品名抽象层级、不指向具体真人、不要每条都阴阳）。可以激动但别像营销号'
+            fan_writer: '同人文手 — 围绕自己的写作和对作品的感受发博、偶尔自宣 lofter 新作（不必每次）。允许短、允许只放一句、允许很丧',
+            fan_artist: '同人画手 — 围绕自己的画和创作状态发博。画手的博文会带一张配图、正文按配了图的样子写。允许很短甚至几个字',
+            group_organizer: '拼团团长 — 发团务。语气允许疲惫或公事公办、不要永远客客气气',
+            daigou: '代购 — 一部分是代购业务、一部分是自己的生活；需要宣传时带作品或角色的超话引用',
+            info_station: '同人圈情报搬运站 — 客观陈述、信息密度大、不掺感情。只搬运上面世界观里已经公开的官方信息并说明出处、不编造官方消息',
+            daily_fan: '普通粉丝 — 生活和作品混在一起、有时完全跑题、不一定提到 CP 或角色',
+            cp_fan: 'CP 粉 — 围绕 CP 发博。允许低浓度阴阳对家 CP（用 CP 名 / 作品名抽象层级、不指向具体真人、不要每条都阴阳）。可以激动但别像营销号'
         };
 
-        // 按 follower 决定每条博文期望的评论数量（高粉丝 = 热门博文 = 评论多）
-        // < 3000 → 4 条、3000-10000 → 5-6 条、10000+ → 7-9 条
+        // 文手最近 7 天在 lofter 发过的长文：发长博时会挂这篇的链接（_buildPostFromBlock），先告诉模型是哪篇
+        const lofterArticles = AppState.data.lofterData?.articles || [];
+        const recentLofterTitle = (npc) => {
+            if (npc.type !== 'fan_writer') return '';
+            const a = lofterArticles
+                .filter(x => x.authorNpcId === npc.id && x.type === 'long' && (nowTs - (x.createdAt || 0)) < 7 * 86400_000)
+                .sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0))[0];
+            return a && a.title ? ` | 最近在 lofter 发的长文：《${a.title}》` : '';
+        };
+
         const npcLines = npcs.map((n, i) => {
             const tag = `[N${i + 1}]`;
-            const fc = n.followerCount || 0;
-            const replyCount = fc >= 10000 ? (7 + Math.floor(Math.random() * 3))
-                : fc >= 3000 ? (5 + Math.floor(Math.random() * 2))
-                : 4;
-            // v2.73.10: 删 n._batchReplyCount = replyCount —— 之前挂临时字段到持久 NPC 对象上、序列化进存档污染 schema、且解析时根本没用（replyCount 通过 prompt 提示传给 LLM、不需要数据层）
-            const head = `${tag} ${n.name} (@${n.handle}) | type=${n.type} | 简介：${n.bio} | 偏好：${(n.contentTags || []).join('、')} | 期望评论数：${replyCount}`;
+            const tags = Array.isArray(n.contentTags) ? n.contentTags : [];
+            const head = `${tag} ${n.name} (@${n.handle}) | type=${n.type} | 粉丝 ${n.followerCount || 0} | 简介：${n.bio} | 偏好：${tags.join('、')}${recentLofterTitle(n)}`;
             const recent = recentMap.get(n.id);
             if (!recent || !recent.length) return head;
             const recentLines = recent.map(r => `    └ 最近发过：${r.content.replace(/\n/g, ' ').slice(0, 60)}${r.content.length > 60 ? '…' : ''}`).join('\n');
@@ -3156,10 +3785,8 @@ ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
         }).join('\n\n');
 
         const dedupRule = [...recentMap.values()].some(arr => arr.length > 0) ? `
-【严守规则 — 不要跟"最近发过"列表里的内容重复】
-- 同 NPC 不要再发同样的主题 / CP 节点 / 事件 / 周边
-- 不同 NPC 之间也不要扎堆在同一个话题上（必须各发各的角度）
-- 必须选「还没说过的切入点」` : '';
+【不要跟"最近发过"列表里的内容重复】
+- 同 NPC 不要再发同样的主题 / CP 节点 / 事件 / 周边、选还没说过的切入点` : '';
 
         const typeSpecLines = [...new Set(npcs.map(n => n.type))]
             .map(t => `- ${t}: ${typeSpec[t] || typeSpec.daily_fan}`)
@@ -3172,7 +3799,7 @@ ${cp.productionName ? `主要作品：《${cp.productionName}》` : ''}
 ${cp.cpNickname ? `主要 CP：${cp.cpNickname}` : ''}
 ${cp.cpCharA && cp.cpCharB ? `CP 双方：${cp.cpCharA} × ${cp.cpCharB}` : ''}
 ${recentPlotSummary ? `最近剧情：${recentPlotSummary}` : ''}
-
+${this._snsRulesBlock()}
 【NPC 列表】
 ${npcLines}
 
@@ -3181,65 +3808,51 @@ ${typeSpecLines}
 ${merchGate.promptGateText}
 
 【生态底色 — 中国微博、不是日本推特】
-- 半公开广场感：比日本推特更吵、更碎、更快、情绪更外露、爆发性更强
+- 半公开广场感：比日本推特更吵、更碎、更快、情绪更外露
 - 不是营销号、不是 AI 总结、不是宣传文案、不是官方公告 — 是真实用户随手发
-- 允许各种活人情绪：累 / 急 / 嘴硬 / 激动 / 犯懒 / 阴暗爬行 / 突然幸福 / 突然破防 / 选择性活跃
-- 每个 NPC 在心里给 ta 一个具体生活状态（上班族刷一眼 / 学生党拖延 / 自由职业生物钟乱 / 时差党 / 画手赶稿 / 团长排单中 / 任意你认为合理的）作为语调底色、不必每条博文都明示
-- 长度由你按内容自主判断、短帖（一句感想 / 一个表情包描述）也是 baseline、不要每条都长
-
-【用语策略】
-- 鼓励使用中文同人圈黑话 >= 圈内梗 >= 普通网络用语
-- 具体用什么词由你自行判断、追求时效性、避开已经显得过气 / 营销号感的词
-- 同人女生态自然语感、不要刻意"接地气"
-- 标点可以非常规（「。。。」「！！！」「......」「？？」、emoji 自然散落不刻意）
+- 每个 NPC 以自己的简介和偏好为基准拉开声线：用语、标点、长短、情绪各不相同、不刻意堆网络用语
+- 长度由你按内容自主判断、短帖也是常态、不要每条都长
+- 各 NPC 选不同切入点；有新动向时、不同的人可以从各自的角度聊同一件事
 
 【底线】
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许在 CP 抠糖范围内对家 CP 低浓度阴阳、但不指向具体 NPC 真名 / 不进行人身攻击 / 不要让首页变成撕逼）
 - 不主动提及现实政治 / 性别议题
-- 语气混合：糖 / 吐槽 / 日常 / 安利混着出、各 NPC 选不同切入点、避免扎堆
 ${dedupRule}
 
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句（极少数 ACG 圈通用缩写如 OOC 可保留）。
 
-【转发链（偶尔出现 — 不强制、不每次必出）】
-- 0-1 个 NPC 可以选 TYPE=repost 转发一个虚拟原博、加自己的转发评论
-- TYPE 默认 normal（普通发博）、想转发就标 TYPE=repost
-- TYPE=repost 时需输出 REPOST_ORIGIN（被转发的虚拟原博、不在主时间线、是 NPC 心目中转发的来源）
-- TYPE=repost 时可选输出 REPOST_CHAIN（中间转发者快照、最多 2 级、每行一个）
-- 一般场景：高粉文手/画手/情报站发的博文被路人 NPC 转发；CP 粉转发抓糖；普通粉丝看到好笑的转发
-- 转发不是每次都有链 — 大部分直接转发原博（无中间链）、偶尔有 1-2 级链
+【转发（少见）】
+- 大多数时候整批都没有转发；偶尔某个 NPC 转发一条虚拟原博、加上自己的转发评论
+- 转发时在 CONTENT 之前写 TYPE: repost 和 REPOST_ORIGIN（原博主名|原博内容）；有中间转发者时再写 REPOST_CHAIN（最多 2 级、每行一个、最早的在最后）
+- 原博主名不要和 NPC 列表里的名字重复；原博内容不编造官方消息
 
-【严格输出格式】对每个 NPC 用 ---WEIBO--- 分隔、每块包含正文 + 按"期望评论数"生成的粉丝评论：
+【严格输出格式】对每个 NPC 用 ---WEIBO--- 分隔：
 ---WEIBO---
 TAG: [N1]
-TYPE: [normal / repost、默认 normal、可省略]
-REPOST_ORIGIN: [仅 TYPE=repost 时必填、格式：原博主名|原博内容]
-REPOST_CHAIN: [仅 TYPE=repost 且有中间链时填、每行一个、格式：//@中间转发者: 评论、最早的在最后]
 CONTENT:
-[微博正文。多行均可。TYPE=repost 时这里是"我的转发评论"]
-REPLY_1: [评论者昵称]|[5-25 字简体中文评论、贴合该 NPC 微博的主题]
+[微博正文、多行均可]
+REPLY_1: [评论者昵称]|[简体中文评论]
 REPLY_2: [评论者昵称]|[简体中文评论]
-REPLY_3: [评论者昵称]|[简体中文评论]
-... (按上方 NPC 列表里的"期望评论数"生成对应数量、热门博文可以更多)
+...
 ---WEIBO---
 TAG: [N2]
-CONTENT:
-[微博正文。]
-REPLY_1: [评论者昵称]|[评论]
 ...
 
-【评论生态 — 真实评论区不会每条都认真回应博文】
-- 评论数量按上方 NPC 列表里的"期望评论数"生成（4-9 条不等、热门博文评论多、信息少的代购 / 拼团也至少 4 条）
-- 评论分布参考真实评论区结构（你自行混合、不必精确卡比例）：
-  · ~30% 表情式 / 反应式（情绪外露的短反应、由你选词）
-  · ~30% 跑题 / 抠糖 / 反转（"刚发现 XX 头像换了" / "等等楼上是我朋友"那种）
-  · ~30% 问 / 求 / 催 / 嘲（短问句 / 蹲链接 / 催更 / 轻吐槽）
-  · ~10% 认真回应博文内容
-- 允许叠楼：连续 2-3 条相近情绪的短评而不是每条独立思考
-- 评论长度跨度大：从 2-3 字（"蹲" / "+1" / "啊？"）到一两句（15-30 字感想）
+转发的那一块写成：
+---WEIBO---
+TAG: [Nx]
+TYPE: repost
+REPOST_ORIGIN: [原博主名]|[原博内容]
+REPOST_CHAIN: [//@中间转发者: 评论]
+CONTENT:
+[我的转发评论]
+REPLY_1: [评论者昵称]|[简体中文评论]
+
+【评论区 — 真实评论区不会每条都认真回应博文】
+- 评论数跟着博主热度和博文内容走：热门的多、冷门的少、没人理的可以一条都没有（那就不写 REPLY 行）
+- 长短拉开、可以叠楼（连续几条相近情绪的短评）、可以跑题
 - 不要每条都夸博主、不要每条都喊老师、不要每条都跟主题强相关
 - 评论者昵称由你按中文圈风格随机起、不要复用上面 NPC 名
-- 用什么具体口语词 / 网络词 / 梗 — 由你按时效性自行判断、不要钉死
 - 不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。`;
     },
 
@@ -3254,20 +3867,21 @@ REPLY_1: [评论者昵称]|[评论]
             const idx = parseInt(tagMatch[1], 10) - 1;
             const npc = npcs[idx];
             if (!npc) continue;
-            // CONTENT 抽到第一个 REPLY_ 之前（或 block 结尾）
-            const contentMatch = block.match(/CONTENT:\s*([\s\S]*?)(?=\nREPLY_\d|$)/i);
+            // CONTENT 抽到第一个 REPLY_ 之前（或 block 结尾）；转发字段被写在 CONTENT 后面时也截住、不混进正文
+            const contentMatch = block.match(/\**CONTENT\**\s*[:：]\**\s*([\s\S]*?)(?=\n\s*\**(?:REPLY_\d|TYPE|REPOST_ORIGIN|REPOST_CHAIN)\**\s*[:：]|$)/i);
             const content = contentMatch ? contentMatch[1].trim() : '';
-            if (!content || content.length < 5) continue;
+            if (!content) continue;
 
             // v2.72.7: 转发链解析
             // TYPE: repost / normal（默认 normal）
             // REPOST_ORIGIN: 原博主 NAME|原博内容
             // REPOST_CHAIN: 多行、每行 //@中间转发者: 评论（按倒序最早在最后）
-            const typeRaw = (block.match(/^TYPE:\s*\[?(repost|normal)\]?/im) || [])[1]?.toLowerCase(); // v2.73.11: 容忍 LLM 输出 TYPE: [normal] 带方括号
+            const typeRaw = (block.match(/^\s*\**TYPE\**\s*[:：]\s*\[?(repost|normal)\]?/im) || [])[1]?.toLowerCase(); // v2.73.11: 容忍 LLM 输出 TYPE: [normal] 带方括号
             let repostQuote = null;
             let repostChain = [];
             if (typeRaw === 'repost') {
-                const originMatch = block.match(/^REPOST_ORIGIN:\s*(.+?)\|([\s\S]+?)(?=\n[A-Z_]+:|$)/m);
+                // 多行原博：截止到下一个字段或块尾（/m 下的 $ 是行尾、会把多行原博截成第一行，所以用 (?![\s\S])）
+                const originMatch = block.match(/^\**REPOST_ORIGIN\**\s*[:：]\s*(.+?)\s*[|｜]([\s\S]+?)(?=\n\s*\**[A-Z_]+\**\s*[:：]|(?![\s\S]))/m);
                 if (originMatch) {
                     const author = originMatch[1].trim();
                     const origContent = originMatch[2].trim();
@@ -3276,7 +3890,7 @@ REPLY_1: [评论者昵称]|[评论]
                     }
                 }
                 // REPOST_CHAIN 多行格式、每行一个 //@xxx:xxx
-                const chainMatch = block.match(/^REPOST_CHAIN:\s*([\s\S]+?)(?=\n[A-Z_]+:|$)/m);
+                const chainMatch = block.match(/^\**REPOST_CHAIN\**\s*[:：]\s*([\s\S]+?)(?=\n\s*\**[A-Z_]+\**\s*[:：]|(?![\s\S]))/m);
                 if (chainMatch) {
                     const lines = chainMatch[1].split('\n').map(l => l.trim()).filter(Boolean);
                     const chainRe = /^\/\/@([^:：]+)[:：]\s*(.+)$/;
@@ -3286,15 +3900,16 @@ REPLY_1: [评论者昵称]|[评论]
                     });
                 }
             }
-            // 如果 TYPE=repost 但 REPOST_ORIGIN 完全缺失 / 解析不出来、降级为 normal（防止显示空白 quote）
-            const isRepost = typeRaw === 'repost' && (repostQuote || repostChain.length > 0);
+            // TYPE=repost 但原博解析不出来：跳过这一条（不降级成没有原博的「无头」博）
+            if (typeRaw === 'repost' && !repostQuote) continue;
+            const isRepost = typeRaw === 'repost';
 
             // REPLY_n: 昵称|内容
             const replies = [];
-            const replyRe = /^REPLY_\d+:\s*(.+?)\|(.+)$/mg;
+            const replyRe = /^\s*\**REPLY_\d+\**\s*[:：]\s*(.+?)\s*[|｜]\s*(.+)$/mg;
             let rm;
             while ((rm = replyRe.exec(block)) !== null) {
-                const author = rm[1].trim();
+                const author = rm[1].replace(/\*/g, '').trim();
                 const text = rm[2].trim();
                 if (!author || !text) continue;
                 replies.push({ author, content: text });
@@ -3361,7 +3976,8 @@ REPLY_1: [评论者昵称]|[评论]
             replies: postReplies,
             stats: {
                 likes: Math.floor(Math.random() * fc * 0.05),
-                comments: postReplies.length + Math.floor(Math.random() * fc * 0.01),
+                // 没有评论的博外显也是 0（不再凭空加一个随机数）
+                comments: postReplies.length ? postReplies.length + Math.floor(Math.random() * fc * 0.01) : 0,
                 reposts: Math.floor(Math.random() * fc * 0.005)
             },
             source: sources[Math.floor(Math.random() * sources.length)],
@@ -3501,15 +4117,19 @@ REPLY_1: [评论者昵称]|[评论]
             const npc = stations[Math.floor(Math.random() * stations.length)];
 
             // 文章类型 → 中文显示名 + 来源描述
+            // 键对照 magazine.js 的 _TYPE_LABELS（11 个类型）
             const typeMap = {
-                seiyuu:    { label: '声優专访',     source: '杂志声優专访'  },
-                interview: { label: '专访',         source: '杂志访谈'      },
-                feature:   { label: '角色企划',     source: '杂志角色企划'  },
-                column:    { label: '制作专栏',     source: '杂志制作专栏'  },
-                charatalk: { label: '角色对谈',     source: '杂志角色对谈'  },
-                poll:      { label: '人气投票',     source: '杂志人气投票'  },
-                reader:    { label: '读者来信',     source: '杂志读者来信'  },
-                chart:     { label: '排行榜',       source: '杂志排行榜'    },
+                seiyuu:     { label: '声優专访',     source: '杂志声優专访'  },
+                staff:      { label: '制作人员专访', source: '杂志制作人员专访' },
+                roundtable: { label: '座谈会',       source: '杂志座谈会'    },
+                feature:    { label: '角色企划',     source: '杂志角色企划'  },
+                column:     { label: '专栏',         source: '杂志专栏'      },
+                charatalk:  { label: '角色对谈',     source: '杂志角色对谈'  },
+                poll:       { label: '读者投票',     source: '杂志读者投票'  },
+                reader:     { label: '读者来信',     source: '杂志读者来信'  },
+                chart:      { label: '人物关系图',   source: '杂志人物关系图' },
+                roundup:    { label: '月度总结',     source: '杂志月度总结'  },
+                recap:      { label: '回顾特集',     source: '杂志回顾特集'  },
             };
             const typeInfo = typeMap[article.type] || { label: '杂志文章', source: '杂志' };
 
@@ -3624,9 +4244,10 @@ REPLY_1: [评论者昵称]|[评论]
         const followed = (AppState.data.weiboData.fanFriends || []).filter(f => f.followed);
         if (followed.length === 0) return;
 
-        setTimeout(() => this._tickInteraction(post, followed), 800 + Math.random() * 1500);
-        setTimeout(() => this._tickInteraction(post, followed), 2500 + Math.random() * 2000);
-        setTimeout(() => this._tickInteraction(post, followed), 5000 + Math.random() * 3000);
+        // 不放回地抽：同一个好友不会在几秒内连着来好几次
+        const picks = followed.slice().sort(() => Math.random() - 0.5).slice(0, 3);
+        const delays = [800 + Math.random() * 1500, 2500 + Math.random() * 2000, 5000 + Math.random() * 3000];
+        picks.forEach((npc, i) => setTimeout(() => this._tickInteraction(post, [npc]), delays[i]));
     },
 
     async _tickInteraction(post, followedNpcs) {
@@ -3653,29 +4274,48 @@ REPLY_1: [评论者昵称]|[评论]
                     fromNpcId: npc.id,
                     postId: post.id,
                     content: commentText,
+                    likes: Math.floor(Math.random() * 8),
                     createdAt: Date.now(),
                     read: false
                 });
             }
         } else if (dice < 0.95) {
-            AppState.data.weiboData.notifications.mentions.unshift({
-                id: 'at_' + this._uuid(),
-                fromNpcId: npc.id,
-                postId: post.id,
-                content: I18n.t('weibo.mention_placeholder', '回复了你的微博'),
-                createdAt: Date.now(),
-                read: false
-            });
+            // @ 提及：真的写一条 @ 博主的评论，同时出现在评论区和「@我的」
+            const commentText = await this._generateNpcComment(npc, post, { mention: true }).catch(() => null);
+            if (commentText) {
+                const now = Date.now();
+                post.stats.comments++;
+                AppState.data.weiboData.notifications.comments.unshift({
+                    id: 'cm_' + this._uuid(),
+                    fromNpcId: npc.id,
+                    postId: post.id,
+                    content: commentText,
+                    likes: Math.floor(Math.random() * 8),
+                    createdAt: now,
+                    read: false
+                });
+                AppState.data.weiboData.notifications.mentions.unshift({
+                    id: 'at_' + this._uuid(),
+                    fromNpcId: npc.id,
+                    postId: post.id,
+                    content: commentText,
+                    createdAt: now,
+                    read: false
+                });
+            }
         } else {
             const dms = AppState.data.weiboData.notifications.dms = AppState.data.weiboData.notifications.dms || [];
             const existing = dms.find(d => d.npcId === npc.id);
-            const msg = { from: npc.id, content: I18n.t('weibo.dm_placeholder', '看了你的微博、想聊一下'), createdAt: Date.now() };
+            // 记下是因为哪条微博来私信的，回复时带上那条
+            const msg = { from: npc.id, content: I18n.t('weibo.dm_placeholder', '看了你的微博、想聊一下'), createdAt: Date.now(), postId: post.id };
             if (existing) {
                 existing.messages.push(msg);
+                existing.postId = post.id;
             } else {
                 dms.unshift({
                     id: 'dm_' + this._uuid(),
                     npcId: npc.id,
+                    postId: post.id,
                     messages: [msg],
                     lastReadAt: 0
                 });
@@ -3687,13 +4327,49 @@ REPLY_1: [评论者昵称]|[评论]
         if (this.currentTab === 'notif') this.renderNotif();
     },
 
-    async _generateNpcComment(npc, post) {
-        const prompt = `你是中国微博用户「${npc.name}」(@${npc.handle})、简介：${npc.bio}。
-你看到了一条微博、内容是：「${post.content.slice(0, 200)}」
-请生成一句 5-30 字的简短评论、风格温和、贴合你的人设。
+    // opts.mention：这条评论要 @ 博主
+    async _generateNpcComment(npc, post, opts = {}) {
+        const wd = AppState.data.weiboData || {};
+        const author = this._getPostAuthor(post);
+        const authorName = author?.name || '博主';
+        const worldCtx = this._getWorldContext();
+        const tags = Array.isArray(npc.contentTags) ? npc.contentTags : [];
+        const existing = (wd.notifications?.comments || []).filter(c => c.postId === post.id)
+            .map(c => String(c.content || '').replace(/\n/g, ' ').slice(0, 30))
+            .concat((post.replies || []).map(r => String(r.content || '').replace(/\n/g, ' ').slice(0, 30)))
+            .slice(-8);
+        const prompt = `你是中国微博用户「${npc.name}」(@${npc.handle})、type=${npc.type || 'daily_fan'}、简介：${npc.bio}${tags.length ? '、偏好：' + tags.join('、') : ''}。
+
+【世界观】
+${worldCtx || '（未设定）'}
+${(typeof Utils !== 'undefined' && Utils.PROMPTS) ? Utils.PROMPTS.infoAccessRule() : ''}（以上日文段落是内容约束、输出仍用简体中文。）
+${this._getMerchGate().promptGateText}
+
+你关注的「${authorName}」发了一条微博：
+${String(post.content || '').slice(0, 300)}
+${(post.images || []).length ? '（这条博带了图、你看得到、但不要描述图里的具体内容）\n' : ''}${existing.length ? '评论区已经有人说了：' + existing.join(' / ') + '\n' : ''}
+请以你自己的口吻写一条评论回应这条微博${opts.mention ? '、评论里 @' + authorName : ''}。长短和语气按你的人设和这条博的内容来、不要和已有评论重复。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
 直接输出评论文字、不要引号、不要 prefix。`;
-        return await this._callLLM(prompt, { temperature: 0.9, maxTokens: 200 });
+        const raw = await this._callLLM(prompt, { temperature: 0.9 });
+        return this._cleanShortReply(raw, npc.name);
+    },
+
+    // 单句回复清洗：去掉成对的外层引号、开头的「名字：」前缀
+    _cleanShortReply(raw, name) {
+        let t = String(raw || '').trim();
+        if (name) {
+            const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            t = t.replace(new RegExp('^' + esc + '\\s*[:：]\\s*'), '');
+        }
+        const pairs = [['「', '」'], ['『', '』'], ['“', '”'], ['"', '"'], ["'", "'"]];
+        for (const [l, r] of pairs) {
+            if (t.length >= 2 && t.startsWith(l) && t.endsWith(r) && t.indexOf(r, l.length) === t.length - r.length) {
+                t = t.slice(l.length, t.length - r.length).trim();
+                break;
+            }
+        }
+        return t;
     },
 
     _triggerOfficialReactions(post) {
@@ -3805,28 +4481,36 @@ REPLY_1: [评论者昵称]|[评论]
 
     // ========== Phase 3: 热搜动态生成 ==========
 
+    _HOT_TAGS: ['hot', 'new', 'boom'],
+    _HOT_TYPES: ['plot', 'cp', 'noise', 'platform'],
+    _HOTSEARCH_TTL: 6 * 60 * 60 * 1000,
+
+    // 有新剧情（recentPlotSummary 非空）或距上次生成超过 6 小时才重新生成；榜单为空时也生成
     async _maybeSeedHotsearch(recentPlotSummary = '') {
         // v2.73.10: in-flight guard — 防快速连点刷新触发并发 hotsearch LLM 调用（_refreshing 锁不覆盖 fire-and-forget 的 hotsearch）
         if (this._hotsearchSeeding) return;
+        const wd = AppState.data.weiboData;
+        if (!wd) return;
+        if (!recentPlotSummary && (wd.hotsearch || []).length > 0
+            && wd._hotsearchAt && (Date.now() - wd._hotsearchAt) < this._HOTSEARCH_TTL) return;
         const cp = AppState.data.broadcast?.cpSettings || {};
+        const hasCP = !!(cp.cpNickname || (cp.cpCharA && cp.cpCharB));
         const worldCtx = this._getWorldContext();
         if (!worldCtx) return;
         this._hotsearchSeeding = true;
 
+        const plotCount = hasCP ? 3 : 4;
         const prompt = `生成 10 条中国微博热搜词、风格仿真：
 - 世界观：${worldCtx}
-- 主要 CP：${cp.cpNickname || '无'}
-- 作品：${cp.productionName ? `《${cp.productionName}》` : '无'}
-- 最近剧情：${recentPlotSummary || '无'}
-
+${hasCP ? `- 主要 CP：${cp.cpNickname || `${cp.cpCharA}×${cp.cpCharB}`}\n` : ''}${cp.productionName ? `- 作品：《${cp.productionName}》\n` : ''}${recentPlotSummary ? `- 最近剧情：${recentPlotSummary}\n` : ''}${this._snsRulesBlock()}
 要求：
-- 每条热搜 6-15 字、简短抓眼球
-- 类型分布：
-  - 3 条剧情/作品相关（type='plot'）
-  - 2 条 CP 相关（type='cp'）
-  - 4 条娱乐/社会/财经中性底噪（type='noise'、如「xx 演员官宣」「xx 城市暴雨」等通用词、跟当前剧情无关）
-  - 1 条平台推广位（type='platform'、如「微博会员 9 折」「少年说」）
-- 标签：约 2 条「hot」、1 条「boom」、2 条「new」、其余 null
+- 每条热搜 6-15 字、像真实热搜词条那样简短（不带 # 号）
+- 类型：
+  - ${plotCount} 条剧情/作品相关（type='plot'）
+${hasCP ? "  - 2 条 CP 相关（type='cp'）\n" : ''}  - 4 条和作品无关的大众话题（type='noise'）
+  - 1 条平台推广位（type='platform'）
+- 按热度排序、各类型穿插着排、不要按类型分组
+- 标签：少数几条标「hot」或「new」、确实在爆的才标「boom」（最多 1 条）、其余 null
 
 输出严格 JSON 数组、每个元素：
 { "title": "热搜词", "type": "plot", "tag": "hot" }
@@ -3836,17 +4520,26 @@ REPLY_1: [评论者昵称]|[评论]
 
         try {
             const response = await this._callLLM(prompt, { temperature: 0.9, maxTokens: 1500 });
-            const items = this._parseHotsearchJson(response);
+            // 清洗：标题只剥首尾 #（书名号保留）、空标题丢掉；type / tag 走白名单
+            const items = this._parseHotsearchJson(response)
+                .map(h => ({
+                    title: String((h && h.title) || '').replace(/^\s*#+|#+\s*$/g, '').trim(),
+                    type: this._HOT_TYPES.includes(h && h.type) ? h.type : 'noise',
+                    tag: this._HOT_TAGS.includes(h && h.tag) ? h.tag : null
+                }))
+                .filter(h => h.title)
+                .slice(0, 10);
             if (items.length > 0) {
                 AppState.data.weiboData.hotsearch = items.map((h, i) => ({
                     id: 'hot_' + this._uuid(),
                     title: h.title,
                     rank: i + 1,
-                    type: h.type || 'noise',
-                    tag: h.tag || null,
+                    type: h.type,
+                    tag: h.tag,
                     topicId: null,
                     createdAt: Date.now()
                 }));
+                AppState.data.weiboData._hotsearchAt = Date.now();
                 Utils.saveData();
                 if (this.currentTab === 'discover' && (this._discoverSubTab || 'trend') === 'trend') {
                     this._renderDiscoverContent('trend');

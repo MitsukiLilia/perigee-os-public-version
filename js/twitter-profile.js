@@ -188,16 +188,20 @@ ${tabContent}`;
     },
 
     closeNpcProfile() {
-        Navigation.goTo(this._npcProfileFromScreen || 'twitter');
+        const target = this._npcProfileFromScreen || 'twitter';
+        // 返回后复位：别的板块（Pixiv）带着自己的返回目标进来过，之后在推特里再开别人的主页不该还回到那边
+        this._npcProfileFromScreen = 'twitter';
+        Navigation.goTo(target);
     },
 
     // ===== Fan Friend Profile =====
-    openFanProfile(fanId) {
+    // fromScreen 可选：别的板块进来时传自己的屏幕 id 作为返回目标；不传则沿用当前的返回目标
+    openFanProfile(fanId, fromScreen) {
         this._profileMode = 'fan';
         this.currentFanProfileId = fanId;
         this.currentNpcProfileId = null;
         this._fanPreviewData = null;
-        this._npcProfileFromScreen = this._npcProfileFromScreen || 'twitter';
+        this._npcProfileFromScreen = fromScreen || this._npcProfileFromScreen || 'twitter';
         this._fanProfileTab = 'tweets';
         Navigation.goTo('twitter-npc-profile');
     },
@@ -456,21 +460,21 @@ ${tabContent}`;
         if (btn) { btn.disabled = true; btn.textContent = I18n.t('tw.profile_generating', '生成中...'); }
         try {
             const systemPrompt = `あなたはアニメ関係者のX（Twitter）プロフィール文を書くライターです。
-与えられたキャラクター情報をもとに、自然な日本語のプロフィール文（bio）を書いてください。
+与えられた人物情報をもとに、自然な日本語のプロフィール文（bio）を書いてください。
 
 世界設定：
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 
 ⚠️ プロフィールには公式に公開されている情報のみ記載すること。劇中未公開のバックストーリーや隠された関係性は含めないこと。
 
-キャラクター：
+人物：
 名前：${npc.name || npc.role}
 役職：${npc.role}${(() => { const p = Utils.PROMPTS.npcPersonaOneLine(npc); return p ? `\n人物設定（口調・人柄・絵文字の癖はこれを最優先で再現すること）：${p}` : ''; })()}
 
 ルール：
-- 本人が書いたように自然な口調で（一人称）
-- 2〜4文、80文字程度
-- 役職・仕事・キャラクターらしい趣味・姿勢などを含める
+- 本人が書いたように自然な口調で
+- 80文字程度まで。実際のXのプロフィールのように、文ではなく短い語句の並びでもよい
+- 役職や仕事が分かること
 - ハッシュタグ不要
 - フィクション内の情報のみ使用
 
@@ -694,6 +698,9 @@ ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリ
             <button class="tw-profile-dm-btn" onclick="event.stopPropagation();Twitter.openFanDm('${esc(fan.id)}')" title="DM">
                 ${this._svg.mailMd}
             </button>
+<button class="tw-profile-dm-btn" onclick="event.stopPropagation();Twitter.blockProfileAccount()" title="${I18n.t('tw.action_block', 'ブロック')}">
+                ${this._svg.ban}
+            </button>
             <button class="${followBtnCls}" onclick="Twitter.toggleFollowFan('${esc(fan.id)}')">${followBtnText}</button>
         </div>
     </div>
@@ -710,6 +717,7 @@ ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリ
     ${writerInfoHtml}
     ${pixivWorksHtml}
     ${preferencesHtml}
+    ${this._artStylePickerHtml(fan)}
 </div>
 <div class="tw-profile-tabs">
     <div class="tw-profile-tab${tabTweets}" onclick="Twitter._fanProfileTab='tweets';Twitter.renderFanProfile()">${I18n.t('tw.profile_tab_tweets', 'ツイート')}</div>
@@ -809,13 +817,13 @@ ${tabContent}`;
 
     // v2.124.0 R-18 判定：作者「真的才有」——检测 tags/标题/推文里的成人标记，命中才挂角标（小甜饼/日常不挂）
     _pixivIsR18(novel, tweet) {
-        const re = /R-?18|18\s*禁|成人(?:向|済)|18\s*\+|全年齢対象外|ＮＳＦＷ|NSFW/i;
+        // 判定本体在 Utils.hasAdultMark
         const hay = [
             novel && novel.title,
             novel && (novel.tags || []).join(' '),
             tweet && tweet.content
         ].filter(Boolean).join(' ');
-        return re.test(hay);
+        return Utils.hasAdultMark(hay);
     },
 
     // ===== v2.70.0 跳 pixiv 小说阅读器 =====
@@ -888,12 +896,22 @@ ${tabContent}`;
 
         let npc = null;
         if (task.tweetAccountId === 'AUTO_CREATE') {
+            // 投稿フォームは公式Twitter NPC が 1 人もいない時だけ「自動作成」を出す。フォームを開いた後に別の PV が先に
+            // 自動作成していたら（PV を続けて 2 本投稿した時など）、その号をそのまま使う——同じ作品の公式号を二つ作らない
+            const existing = npcs.find(np => typeof Forum !== 'undefined' && Forum._isOfficialTwitterRole && Forum._isOfficialTwitterRole(np.role));
+            if (existing) {
+                npc = existing;
+                task.tweetAccountId = npc.id;
+            }
+        }
+        if (task.tweetAccountId === 'AUTO_CREATE') {
             // 包装 LLM が起こした handle（無ければ既定値）で公式Twitter NPC を新規作成。
             // 条目形態は forum.saveNpc の公式Twitter 保存と同構：{id, role, name, handle}、name は空
             //（公式アカウントは中の人名を持たない — Task 6 の語義。表示は handle/role フォールバック）。
             // role は現在言語の「公式Twitter」i18n 値 — Forum._isOfficialTwitterRole は三語とも substring 命中。
             const handle = String(pk.officialHandle || '').replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 20) || 'anime_official';
-            npc = { id: Utils.generateId(), role: I18n.t('forum.role_official_twitter'), name: '', handle };
+            // autoCreated：投稿情報が遅れて届いた時、既定の handle のままなら本物の handle に付け替えてよいという印
+            npc = { id: Utils.generateId(), role: I18n.t('forum.role_official_twitter'), name: '', handle, autoCreated: true };
             npcs.push(npc);
             task.tweetAccountId = npc.id;   // 回填：以後この task は実 NPC を指す
         } else {
@@ -925,6 +943,32 @@ ${tabContent}`;
         });
         Utils.saveData();
         this._refreshTwitterViews();   // 推特前台时就地刷新（内部で active screen 判定、非前台は no-op）
+    },
+
+    // 投稿情報（packaging）が動画より遅れて届いた時の補救（Niconico.applyPackagingBackfill から呼ばれる）：
+    // _onSucceeded は占位の文面（占位タイトル + ' 公開！'）で告知済み。その文面のままなら本物に差し替える。
+    // ユーザーが手で書き換えた等で占位と一致しない時は触らない。自動作成した公式号が既定の handle のままなら付け替える
+    applyPVTweetBackfill(video, pk, oldTitle) {
+        const t = this._ensureData();
+        const tweet = (t.npcTweets || []).find(tw => tw.nicoVideoId === video.id && tw.source === 'staff');
+        if (!tweet) return;
+        let changed = false;
+        if (tweet.content === (oldTitle + ' 公開！')) {
+            const next = pk.tweetText || (video.title + ' 公開！');
+            if (next !== tweet.content) { tweet.content = next; changed = true; }
+        }
+        const npcs = (AppState.data.broadcast && AppState.data.broadcast.officialNpcs) || [];
+        const npc = npcs.find(np => np.id === tweet.npcId);
+        const handle = String(pk.officialHandle || '').replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 20);
+        if (npc && npc.autoCreated && npc.handle === 'anime_official' && handle && handle !== 'anime_official'
+            && !npcs.some(np => np !== npc && np.handle === handle)) {
+            npc.handle = handle;
+            changed = true;
+        }
+        if (changed) {
+            Utils.saveData();
+            this._refreshTwitterViews();
+        }
     },
 
     // nico リンクカード：tweet.nicoVideoId が実在の niconico 動画を指す時だけ描画。
@@ -1009,6 +1053,9 @@ ${tabContent}`;
             <div class="tw-profile-avatar" style="background:${color};border:3px solid var(--bg-primary);">${esc(letter)}</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
+<button class="tw-profile-dm-btn" onclick="event.stopPropagation();Twitter.blockProfileAccount()" title="${I18n.t('tw.action_block', 'ブロック')}">
+                ${this._svg.ban}
+            </button>
             <button class="tw-profile-follow-btn" onclick="Twitter._saveFanFromPreview()">${I18n.t('tw.profile_add_friend', '友だちに追加')}</button>
         </div>
     </div>
@@ -1037,6 +1084,37 @@ ${tweetListHtml}`;
         }
     },
 
+    // フォロー中の絵師の画風選択（画風プールが空でない時だけ表示。選ぶとすぐ保存）
+    _artStylePickerHtml(fan) {
+        if (!fan || (fan.type !== 'doujin_artist' && fan.type !== 'fanart_share')) return '';
+        const t = this._ensureData();
+        if (!(t.fanFriends || []).some(f => f.id === fan.id)) return '';
+        const pool = this._artStylePool();
+        if (!pool.length) return '';
+        const esc = s => this._esc(s);
+        const cur = fan.artStyleId || '';
+        const opts = [
+            `<option value="" ${cur === '' ? 'selected' : ''}>${I18n.t('tw.art_style_auto', '自動（アカウントごとに固定）')}</option>`,
+            `<option value="official" ${cur === 'official' ? 'selected' : ''}>${I18n.t('tw.art_style_official', '公式の画風（生図設定のデフォルト）')}</option>`,
+            ...pool.map(s => `<option value="${esc(s.id)}" ${cur === s.id ? 'selected' : ''}>${esc(s.name || s.prompt.slice(0, 20))}</option>`)
+        ].join('');
+        return `
+<div class="tw-writer-info-card">
+    <div class="tw-pref-row">
+        <label>${I18n.t('tw.art_style_label', '画風')}</label>
+        <select onchange="Twitter.setFanArtStyle('${esc(fan.id)}', this.value)">${opts}</select>
+    </div>
+</div>`;
+    },
+    setFanArtStyle(fanId, styleId) {
+        const t = this._ensureData();
+        const fan = (t.fanFriends || []).find(f => f.id === fanId);
+        if (!fan) return;
+        fan.artStyleId = styleId || null;
+        Utils.saveData();
+        Utils.showToast(I18n.t('t.tw_preferences_saved', '✓ 保存しました'));
+    },
+
     async generateFanBio(fanId, btn) {
         const t = this._ensureData();
         const fan = this._getFanFriend(fanId);
@@ -1059,16 +1137,16 @@ ${tweetListHtml}`;
 
 アカウント名: ${fan.name}
 ハンドル: ${fan.handle}
-タイプ: ${this._fanTypeLabel(fan.type)}
+タイプ: ${this._fanTypeJa(fan.type)}
 
 ${fanTweets ? '過去のツイート:\n' + fanTweets : ''}
 
-${worldContext ? '関連作品設定:\n' + worldContext : ''}
+${worldContext ? '関連作品設定:\n' + worldContext : '（作品設定は未入力 — 具体的なキャラ名・CP名を書かないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 ルール:
 - 1〜3行の自然なプロフィール文を書くこと
-- タイプに合った趣味・活動を含むこと（同人作家なら創作活動、CP厨なら推しカプなど）
-- 絵文字を1〜3個自然に含むこと
+- タイプと過去のツイートから分かる趣味・活動を反映すること
+- 絵文字は付けても付けなくてもよい
 - 出力はプロフィール文のみ（説明文や前置き不要）`;
 
             const messages = [{ role: 'user', content: 'このアカウントのプロフィールを生成してください。' }];
@@ -1141,7 +1219,7 @@ ${Utils.PROMPTS.infoAccessRule()}
 ファン情報:
 - 名前: ${fan.name}
 - ハンドル: ${fan.handle}
-- タイプ: ${this._fanTypeLabel(fan.type)}
+- タイプ: ${this._fanTypeJa(fan.type)}
 ${fan.bio ? '- プロフィール: ' + fan.bio : ''}
 
 ${fanTweets ? '過去のツイート:\n' + fanTweets : ''}
@@ -1149,7 +1227,7 @@ ${fanTweets ? '過去のツイート:\n' + fanTweets : ''}
 ${dmHistory ? 'DM履歴:\n' + dmHistory : ''}
 
 ユーザーとの関係:
-- ユーザーのTwitter上の身分: ${identity.type === 'official' ? '公式スタッフ（' + identity.name + '）' : identity.type === 'personal' ? '一般ファン（' + identity.name + '）' : 'NPC代行（' + identity.name + '）'}
+- ユーザーのTwitter上の身分: ${identity.type === 'personal' ? '一般ファン（' + identity.name + '）' : '作品関係者（' + identity.name + '）'}
 - TwitterのDMを通じて知り合い、LINEで友だちになった
 
 作品設定:
@@ -1158,9 +1236,9 @@ ${Utils.PROMPTS.infoAccessRule()}
 出力ルール:
 - 2〜4段落のキャラクター設定プロンプトを書くこと
 - 性格、口調、趣味、話し方の特徴を含むこと
-- タイプに合った特徴を強調すること（同人作家なら創作活動の話が多い、CP厨なら推しカプへの情熱など）
+- タイプ・プロフィール・過去のツイートから分かる特徴を反映すること
 - ユーザーとの関係性を自然に反映すること
-${fan.leakProne ? '- このキャラクターは情報共有欲が強く、内幕情報を聞くと匿名掲示板で共有したがる「舅舅党」タイプです。この性格特徴を自然に設定に含めてください。' : '- このキャラクターは口が堅く、秘密を守るタイプです。'}
+${fan.leakProne ? '- このキャラクターは情報共有欲が強く、内幕情報を聞くと匿名掲示板で共有したがるタイプです。この性格特徴を自然に設定に含めてください。' : '- このキャラクターは口が堅く、秘密を守るタイプです。'}
 - 出力は設定プロンプトのみ（説明や前置き不要）`;
 
         const messages = [{ role: 'user', content: 'このファンのLINEチャット用キャラクター設定を生成してください。' }];
@@ -1191,6 +1269,8 @@ ${fan.leakProne ? '- このキャラクターは情報共有欲が強く、内�
     },
 
     openFanDm(fanId) {
+        // 私信页的返回不经过主页：这里顺手复位主页的返回目标，免得别的板块留下的目标残留
+        this._npcProfileFromScreen = 'twitter';
         this.currentDmNpcId = fanId;
         this.currentDmMode = 'fan';
         Navigation.goTo('twitter-dm');
@@ -1252,27 +1332,34 @@ ${fan.leakProne ? '- このキャラクターは情報共有欲が強く、内�
         const forumData = AppState.data.forumData || {};
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
 
+        // 投稿者の立場（どの推文にも「引用を生成」ボタンがある：公式ツイートとは限らない）
+        const posterIsOfficial = isNpc
+            ? tweet.source !== 'fan'
+            : !!(tweet.postedAsNpcId || (tweet.postedAsAccountId || '').startsWith('npc:'));
+        const posterKind = posterIsOfficial ? '公式・関係者アカウント' : (isNpc ? 'ファンコミュニティのアカウント' : '一般のアカウント');
+        const existingQts = (tweet.quoteTweets || []).slice(-6).map(q => `- ${q.authorName || ''}: ${String(q.content || '').replace(/\n/g, ' ').slice(0, 60)}`).join('\n');
+
         const systemPrompt = `あなたはアニメ作品の日本語Twitter引用ツイート（QT）をシミュレーションしています。
-公式ツイートに反応するファン、メディアアカウント、業界関係者からのリアルなQTを生成してください。
+${posterKind}のツイートを引用する、リアルなQTを生成してください。
 
 作品設定:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 元ツイート:
 ${tweet.content}
-
+${existingQts ? `\nすでにある引用（同じ内容・同じ切り口を繰り返さないこと）:\n${existingQts}\n` : ''}
 ルール:
-- 自然なTwitterスタイルの日本語で書くこと
-- QTは1-3行、絵文字・顔文字を自然に含めて良い
-- ファンリアクション、分析、メディア報道、業界同僚の反応を混ぜること
+- 自然なTwitterスタイルの日本語で書くこと。口調や長さはアカウントごとに違う
+- QTは1-3行。絵文字や顔文字は、付ける人も付けない人もいる
+- ${posterIsOfficial ? '引用するのはファンが中心。メディアや業界関係者は、内容に合う場合だけ混ざる' : '引用するのはファン'}
 - 作品設定にないストーリーイベントを捏造しないこと
 - 合計3-5件のQTを生成すること
-
+${this._blockedPromptRule()}
 出力フォーマット（厳守、QTごとに1ブロック）:
 ---QT---
 NAME: [発信者名]
 HANDLE: [@handle]
-TYPE: [fan/media/industry]
+TYPE: [${posterIsOfficial ? 'fan/media/industry' : 'fan'}]
 CONTENT: [引用コメント]
 TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 LIKES: [数字]`;
@@ -1286,13 +1373,15 @@ LIKES: [数字]`;
             const blocks = raw.split(/---\s*QT\s*---/i).map(s => s.trim()).filter(Boolean);
             const qts = [];
             for (const block of blocks) {
-                const getF = (f) => { const m = block.match(new RegExp(`^${f}:\\s*(.+)`, 'mi')); return m ? m[1].trim() : ''; };
+                const getF = (f) => { const m = block.match(new RegExp(`^${f}:[ \\t]*(.+)`, 'mi')); return m ? m[1].trim() : ''; };
                 const name = getF('NAME');
                 const handle = getF('HANDLE');
                 const type = getF('TYPE') || 'fan';
                 const content = getF('CONTENT');
-                const likes = parseInt(getF('LIKES')) || Math.floor(50 + Math.random() * 5000);
+                const likesNum = parseInt(getF('LIKES').replace(/[,，]/g, ''), 10);
+                const likes = Number.isFinite(likesNum) ? likesNum : Math.floor(5 + Math.random() * 300);
                 if (!content) continue;
+                if (this._isExcluded({ handle: handle, author: name })) continue;   // ブロック済みは引用にも出さない
                 qts.push({ id: Utils.generateId(), authorName: name || 'ファン', authorHandle: handle || '@user', authorType: type, content, translation: getF('TRANSLATION') || null, likes, timestamp: Date.now() });
             }
             if (qts.length > 0) {
@@ -1367,7 +1456,7 @@ LIKES: [数字]`;
         if (!worldContext) return;
 
         const systemPrompt = `あなたはX（Twitter）通知システムをシミュレートしています。
-アニメ公式アカウントへの通知を生成してください。
+${identity.type === 'personal' ? '個人アカウント' : '公式・関係者アカウント'}に届く通知を生成してください。
 
 アカウント情報: ${identity.name} (${identity.handle})
 
@@ -1376,10 +1465,11 @@ ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリ
 ${Utils.PROMPTS.infoAccessRule()}
 ルール：
 - 4〜6件の通知を生成
-- タイプを混在させる：follow, like, retweet, quote, mention, event
-- 送信者名は自然な日本語のハンドル名（ファン・業界人・メディア）
+- タイプ（follow, like, retweet, quote, mention, event）は毎回同じ構成にしないこと
+- 送信者名は自然な日本語のハンドル名
 - ワールドコンテキストに存在しないストーリー展開を捏造しないこと
 - 日本語で書くこと
+${this._blockedPromptRule()}
 
 出力フォーマット（厳守）:
 ---NOTIF---
@@ -1404,14 +1494,16 @@ TYPE: ...
             const tweetTypes = new Set(['like', 'retweet', 'quote', 'mention']);
 
             blocks.forEach((block, i) => {
-                const typeMatch = block.match(/TYPE:\s*(.+)/i);
-                const senderMatch = block.match(/SENDER:\s*(.+)/i);
-                const handleMatch = block.match(/HANDLE:\s*(.+)/i);
-                const contentMatch = block.match(/CONTENT:\s*([\s\S]*?)$/im);
+                const typeMatch = block.match(/TYPE:[ \t]*(.+)/i);
+                const senderMatch = block.match(/SENDER:[ \t]*(.+)/i);
+                const handleMatch = block.match(/HANDLE:[ \t]*(.+)/i);
+                const contentMatch = block.match(/CONTENT:[ \t]*([\s\S]*?)$/im);
                 if (!typeMatch || !contentMatch) return;
 
-                const type = typeMatch[1].trim().toLowerCase();
-                if (!['follow', 'like', 'retweet', 'quote', 'mention', 'event'].includes(type)) return;
+                // 「[quote]」「quote（引用）」のような書き方の揺れも拾う
+                const type = (typeMatch[1].toLowerCase().match(/follow|like|retweet|quote|mention|event/) || [''])[0];
+                if (!type) return;
+                if (this._isExcluded({ handle: handleMatch ? handleMatch[1].trim() : '', author: senderMatch ? senderMatch[1].trim() : '' })) return;   // ブロック済みは通知にも出さない
 
                 const targetTweetId = (tweetTypes.has(type) && tweetPool.length > 0)
                     ? tweetPool[Math.floor(Math.random() * tweetPool.length)].id
@@ -1545,19 +1637,19 @@ TYPE: ...
             const systemPrompt = `あなたはアニメ・同人コミュニティのマシュマロ（匿名質問箱）シミュレーターです。
 ファンからの匿名メッセージを3〜5件生成してください。
 
-宛先アカウント: ${identity.name}（@${identity.handle}）
-アカウント種別: ${identity.type === 'official' ? '公式アカウント' : '同人ファン'}
+宛先アカウント: ${identity.name}（@${String(identity.handle || '').replace(/^@+/, '')}）
+アカウント種別: ${identity.type === 'npc' ? '作品の公式・関係者アカウント' : '個人アカウント（ファン）'}
 
-${worldCtx ? `作品世界観:\n${worldCtx}\n` : ''}
+${worldCtx ? `作品世界観:\n${worldCtx}\n` : '（作品設定は未入力 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）\n'}
 ${Utils.PROMPTS.infoAccessRule()}
 ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}
 
-マシュマロの種類をバランスよく混ぜること：
-- 作品への感想・質問（「○○のシーンが好きです！あの時○○はどんな気持ちだったんですか？」）
-- 推しへの告白・応援（「○○推しです。毎日元気をもらっています」）
-- 創作に関する質問（「どうやって○○を描いているんですか？」「新作の予定は？」）
-- 軽い雑談・お悩み相談（「最近ハマった作品ありますか？」）
-- たまに変な質問（「○○と○○が戦ったらどっちが勝つ？」）
+届く内容は宛先アカウントの立場に合わせること。種類は毎回同じ構成にしない：
+- 作品への感想・質問
+- 応援のメッセージ
+- 創作や活動についての質問
+- 軽い雑談・相談
+- たまに突拍子もない質問
 
 ルール:
 - 設定にないストーリーを捏造しないこと
@@ -1575,9 +1667,10 @@ TRANSLATION: [QUESTIONの中国語（簡体字）翻訳、1行]
             const blocks = raw.split(/---MARSHMALLOW---/i).filter(b => b.trim());
             let count = 0;
             for (const block of blocks) {
-                const qMatch = block.match(/QUESTION:\s*(.+)/i);
-                if (!qMatch) continue;
-                const tlMatch = block.match(/TRANSLATION:\s*(.+)/i);
+                // 複数行の質問も拾う（次のフィールドか块尾まで）。留空の場合に次の行を吞まない
+                const qMatch = block.match(/QUESTION:[ \t]*([\s\S]*?)(?=\n[ \t]*TRANSLATION[ \t]*:|$)/i);
+                if (!qMatch || !qMatch[1].trim()) continue;
+                const tlMatch = block.match(/TRANSLATION:[ \t]*(.+)/i);
                 t.marshmallows.push({
                     id: Utils.generateId(),
                     question: qMatch[1].trim(),
@@ -1727,7 +1820,7 @@ TRANSLATION: [QUESTIONの中国語（簡体字）翻訳、1行]
             const systemPrompt = `あなたは同人創作者のPoipiku投稿を生成します。
 ${type === 'writing' ? '短い小説断片・SS・ポエムを書いてください。200〜400字程度。' : 'イラストの説明文（画面構図・色彩・雰囲気を文章で描写）を書いてください。100〜200字程度。'}
 
-${worldCtx ? `作品世界観:\n${worldCtx}\n` : ''}
+${worldCtx ? `作品世界観:\n${worldCtx}\n` : '（作品設定は未入力 — 具体的なキャラ名・CP名を出さないこと）\n'}
 ${Utils.PROMPTS.infoAccessRule()}
 ${title ? `テーマ/タイトル: ${title}` : '自由テーマ'}
 
@@ -1735,7 +1828,7 @@ ${title ? `テーマ/タイトル: ${title}` : '自由テーマ'}
 - 設定にないストーリーを捏造しないこと
 - 日本語で出力（Poipikuは日本のサービス）
 - Markdownフォーマットは禁止、プレーンテキストのみ
-- ハッシュタグは別途生成不要（本文のみ）
+- 本文にハッシュタグを書かないこと。タグは TAGS 行に、# を付けずに空白区切りで書く
 
 出力フォーマット:
 TITLE: [タイトル]
@@ -1745,13 +1838,15 @@ TAGS: [タグ1 タグ2 タグ3]`;
             const messages = [{ role: 'user', content: 'Poipiku投稿を生成してください。' }];
             const raw = await Utils.callChatAPI(messages, systemPrompt);
 
-            const titleMatch = raw.match(/TITLE:\s*(.+)/i);
-            const contentMatch = raw.match(/CONTENT:\s*([\s\S]+?)(?=TAGS:|$)/i);
-            const tagsMatch = raw.match(/TAGS:\s*(.+)/i);
+            const titleMatch = raw.match(/TITLE:[ \t]*(.+)/i);
+            const contentMatch = raw.match(/CONTENT:[ \t]*([\s\S]+?)(?=\n[ \t]*TAGS:|$)/i);
+            const tagsMatch = raw.match(/TAGS:[ \t]*(.+)/i);
 
-            if (titleMatch) document.getElementById('poipikuTitle').value = titleMatch[1].trim();
+            // ユーザーが入力したタイトルは上書きしない
+            if (titleMatch && !title) document.getElementById('poipikuTitle').value = titleMatch[1].trim();
             if (contentMatch) document.getElementById('poipikuContent').value = contentMatch[1].trim();
-            if (tagsMatch) document.getElementById('poipikuTags').value = tagsMatch[1].trim();
+            // 模型が # を付けて返しても、表示側で # を足すので外しておく
+            if (tagsMatch) document.getElementById('poipikuTags').value = tagsMatch[1].trim().split(/\s+/).map(s => s.replace(/^[#＃]+/, '')).filter(Boolean).join(' ');
 
             Utils.showToast(I18n.t('t.tw_gen_done_check', '✓ 生成完了 — 内容を確認して投稿してください'));
         } catch (e) {

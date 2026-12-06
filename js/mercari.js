@@ -15,6 +15,9 @@ const Mercari = {
     if (!m.settings.generationMode) m.settings.generationMode = 'lazy';
     if (!m.settings.apiOverride) m.settings.apiOverride = { enabled:false, baseUrl:'', apiKey:'', model:'' };
     if (m.lastRefreshPlotId === undefined) m.lastRefreshPlotId = null;
+    // 旧版把生成中标记 _generating 写在出品对象上、会跟着存档落盘（生成途中关 App 就永远卡住）。
+    // 现在生成锁只在内存（_genBusy），这里顺手清掉旧存档里残留的标记。
+    m.listings.forEach(l => { if (l && l._generating !== undefined) delete l._generating; });
     return m;
   },
 
@@ -137,8 +140,11 @@ const Mercari = {
     else if (sellerType === 'counterfeit') f = 0.7 + Math.random() * 0.4;
     else f = (Math.random() < 0.15) ? (0.5 + Math.random() * 0.2)   // 急售低价
                                     : (0.8 + Math.random() * 0.5);  // 普通
-    return this._roundPrice(avgPrice * f);
+    return Math.max(this._MIN_PRICE, this._roundPrice(avgPrice * f));
   },
+
+  // メルカリの出品価格下限（相場の取整 _roundPrice は動かさない、挂牌价だけに効かせる）
+  _MIN_PRICE: 300,
 
   _roundPrice(n) {
     n = Math.max(0, n);
@@ -149,7 +155,10 @@ const Mercari = {
 
   // ── 出品骨架生成（规则，免费、即时）──
   _SELLER_NAMES: ['みかん','グッズ整理中','推し変したので','匿名希望','こてつ',
-    'おかし','グッズ処分垢','ぬい','まろん','即購入OK','断捨離','ゆきうさぎ'],
+    'おかし','グッズ処分垢','ぬい','まろん','即購入OK','断捨離','ゆきうさぎ',
+    'ちょこ','ぽんず','しろくま','はるまき','つきみ','れもん','そら','こはる',
+    'もち','ねこまる','ひより','あめ','まめ','きなこ','ゆず','みるく',
+    'のんびり出品','整理整頓中','おもち','ぴよ','くろねこ','さくらもち'],
   _CONDITIONS: ['新品、未使用','未使用に近い','目立った傷や汚れなし','やや傷や汚れあり'],
   _pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; },
 
@@ -245,7 +254,7 @@ const Mercari = {
     const qty = 3 + Math.floor(Math.random() * 4);          // 3–6 点
     const l = this._buildListing(goodsEntry, avg, 'normal', variantChar, 'on_sale');
     l.bundleQty = qty;
-    l.price = this._roundPrice(avg * qty * (0.45 + Math.random() * 0.2)); // 打包甩卖折扣
+    l.price = Math.max(this._MIN_PRICE, this._roundPrice(avg * qty * (0.45 + Math.random() * 0.2))); // 打包甩卖折扣
     l.condition = '目立った傷や汚れなし';
     return l;
   },
@@ -282,7 +291,7 @@ const Mercari = {
           if (l.price > 0 && Math.abs(np - l.price) / l.price > 0.1) {
             l._prevPrice = l.price;            // 供涨幅榜用
             l.price = np;
-            l.aiGenerated = false; l.sellerIntro = ''; l.comments = [];
+            this._invalidate(l);
           }
         });
     });
@@ -293,7 +302,7 @@ const Mercari = {
         .forEach(l => {
           const heatNorm = Math.min(1, (this._avgPriceFor(ge, l.variantChar) /
             Math.max(1,(ge.goods.price||1)) - 1) / 4);
-          if (Math.random() < 0.1 + heatNorm * 0.2) l.status = 'sold';
+          if (Math.random() < 0.1 + heatNorm * 0.2) { l.status = 'sold'; this._invalidate(l); }
         });
     });
 
@@ -339,7 +348,7 @@ const Mercari = {
 
     // 3. 售出：在售出品小概率被买走
     m.listings.filter(l => l.status === 'on_sale').forEach(l => {
-      if (Math.random() < 0.12) { l.status = 'sold'; sold++; }
+      if (Math.random() < 0.12) { l.status = 'sold'; this._invalidate(l); sold++; }
     });
 
     // 4. 价格波动：部分在售出品重新定价（明显变动则 AI 缓存失效）
@@ -352,7 +361,7 @@ const Mercari = {
             const np = this._listingPrice(avg, l.sellerType);
             if (l.price > 0 && Math.abs(np - l.price) / l.price > 0.08) {
               l._prevPrice = l.price; l.price = np;
-              l.aiGenerated = false; l.sellerIntro = ''; l.comments = [];
+              this._invalidate(l);
             }
           }
         });
@@ -384,7 +393,7 @@ const Mercari = {
     // 顺序生成，避免并发打满 API
     const run = (i) => {
       if (i >= todo.length) return;
-      this.generateListingContent(todo[i]).catch(()=>{}).finally(() => run(i + 1));
+      this._runGenerate(todo[i]).catch(()=>{}).finally(() => run(i + 1));
     };
     run(0);
   },
@@ -501,20 +510,27 @@ const Mercari = {
     const detailImgId = ge && ge.goods && ge.goods.generatedImageId;
 
     // 相场基准：用价格引擎算的单款二手均价（盲盒按 variantChar，不受个别黄牛/假货污染）
-    const avg = ge ? this._avgPriceFor(ge, l.variantChar) : l.price;
+    // まとめ売り的 l.price 是 N 件总价 → 相场也按 N 件折算，否则倍率被放大成「高騰」
+    const unitAvg = ge ? this._avgPriceFor(ge, l.variantChar) : l.price;
+    const avg = l.bundleQty ? unitAvg * l.bundleQty : unitAvg;
     const ratio = avg ? (l.price / avg) : 1;
     const fav = m.favorites.includes(l.id);
     const title = this._listingTitle(l, ge);
 
+    const busy = this._isGenerating(l);
     const intro = l.sellerIntro
-      ? this._escapeHtml(l.sellerIntro)
-      : `<span class="mc-dim">${I18n.t('mc.no_description_yet', '（説明はまだ生成されていません）')}</span>`;
+      ? this._escapeHtml(l.sellerIntro).replace(/\n/g, '<br>')
+      : (busy
+        ? `<span class="mc-dim">${I18n.t('mc.generating', '生成中…')}</span>`
+        : `<span class="mc-dim">${I18n.t('mc.no_description_yet', '（説明はまだ生成されていません）')}</span>`);
     const comments = (l.comments && l.comments.length)
       ? l.comments.map(c => `
           <div class="mc-cmt${c.isSeller ? ' seller' : ''}">
             <div class="mc-cmt-n">${this._escapeHtml(c.name)}${c.isSeller ? I18n.t('mc.seller_label', '（出品者）') : ''}</div>
             <div class="mc-cmt-t">${this._escapeHtml(c.text)}</div></div>`).join('')
-      : `<div class="mc-dim">${I18n.t('mc.no_comments_yet', '（コメントはまだ生成されていません）')}</div>`;
+      : (l.aiGenerated
+        ? `<div class="mc-dim">${I18n.t('mc.no_comments', 'コメントはまだありません')}</div>`
+        : `<div class="mc-dim">${I18n.t('mc.no_comments_yet', '（コメントはまだ生成されていません）')}</div>`);
 
     return `
       <div class="mc-d-bar" onclick="Mercari.goScreen('home')">${I18n.t('mc.back_home_link', '‹ ホーム')}</div>
@@ -569,7 +585,9 @@ const Mercari = {
   regenComments(listingId) {
     const l = this._ensureData().listings.find(x => x.id === listingId);
     if (!l) return;
-    l.aiGenerated = false; l._generating = false;
+    // 旧请求作废（它回来时发现令牌已换，就丢掉结果，不会盖掉新结果）
+    if (this._genBusy) this._genBusy.delete(l.id);
+    l.aiGenerated = false;
     this._maybeGenerate(l);
   },
 
@@ -603,9 +621,7 @@ const Mercari = {
       m.listings.push(l);
     }
     // 同周边已有出品的 AI 缓存失效（让留言区反映新风波）
-    m.listings.filter(l => l.goodsEntryId === goodsEntryId).forEach(l => {
-      l.aiGenerated = false; l.sellerIntro = ''; l.comments = [];
-    });
+    m.listings.filter(l => l.goodsEntryId === goodsEntryId).forEach(l => this._invalidate(l));
     m.manualEvents.push({ id: Utils.generateId(), goodsEntryId, type,
       plotId: m.lastRefreshPlotId, timestamp: Date.now() });
     Utils.saveData();
@@ -646,50 +662,101 @@ const Mercari = {
     return { enabled: true, baseUrl: o.baseUrl, apiKey: o.apiKey, model: o.model };
   },
 
+  // 手动市場イベント的背景（只在发生的那一话内有效：下一话发布后 lastRefreshPlotId 变了就不再带）
+  _EVENT_BACKGROUND: {
+    fake_storm: 'このグッズの偽物が出回っていると話題になっている',
+    scalper_flame: 'このグッズに転売目的の高額出品が集まり、批判されている'
+  },
+  _activeEventFor(l, m) {
+    const evts = (m.manualEvents || []).filter(e =>
+      e.goodsEntryId === l.goodsEntryId && e.plotId === m.lastRefreshPlotId);
+    const type = evts.length ? evts[evts.length - 1].type : null;
+    return type ? (this._EVENT_BACKGROUND[type] || '') : '';
+  },
+
   _listingPromptFacts(l, ge) {
     const g = ge ? ge.goods : {};
     const m = this._ensureData();
-    // 相場中央値：盲盒只比同角色款，避免被别的角色款价格污染
-    const sib = m.listings
-      .filter(x => x.goodsEntryId === l.goodsEntryId && (!g.blindBox || x.variantChar === l.variantChar))
-      .map(x => x.price).sort((a,b)=>a-b);
-    const median = sib.length ? sib[Math.floor(sib.length/2)] : l.price;
+    // 相場：和详情页同一个价格引擎（盲盒按角色款）；まとめ売り标明是单品相场、这件是 N 件合计
+    const unitAvg = ge ? this._avgPriceFor(ge, l.variantChar) : l.price;
     const roleMap = { normal:'普通の個人出品者', scalper:'転売ヤー（高額転売目的）',
                       counterfeit:'偽物を本物と偽って売る出品者' };
     const facts = [`周辺グッズ：${this._listingTitle(l, ge)}（${g.type||''}・${g.rarity||''}）`];
     if (g.blindBox) {
-      facts.push(`形式：ブラインドくじ／カプセル（全${(g.charNames||[]).length}種ランダム）の単品。この出品は「${l.variantChar||'不明'}」`);
-      if (l.bundleQty) facts.push(`まとめ売り：${l.bundleQty}点セット（ダブり・不人気キャラの処分が多い）`);
+      const kind = `ブラインドくじ／カプセル（全${(g.charNames||[]).length}種ランダム）`;
+      facts.push(l.bundleQty
+        ? `形式：${kind}の「${l.variantChar||'不明'}」をまとめた${l.bundleQty}点セット`
+        : `形式：${kind}の単品。この出品は「${l.variantChar||'不明'}」`);
     } else {
       facts.push(`関連キャラ：${(g.charNames||[]).join('、') || '不明'}`);
     }
+    const rating = l.sellerRating || {};
     facts.push(
-      `定価（単価）¥${g.price||0} / 相場中央値 ¥${median} / この出品 ¥${l.price}`,
-      `出品者の正体：${roleMap[l.sellerType]}`,
-      `商品状態：${l.condition}`
+      l.bundleQty
+        ? `定価（単価）¥${g.price||0} / 単品の相場 ¥${unitAvg} / この出品 ¥${l.price}（${l.bundleQty}点の合計）`
+        : `定価（単価）¥${g.price||0} / 相場 ¥${unitAvg} / この出品 ¥${l.price}`,
+      `出品者：${l.sellerName || '不明'}（評価 ★${rating.stars || '-'}・${rating.count || 0}件）`,
+      `出品者の正体：${roleMap[l.sellerType] || roleMap.normal}`,
+      `商品状態：${l.condition}`,
+      `出品状況：${l.status === 'sold' ? '売り切れ（取引成立済み）' : '販売中'}`
     );
+    const evt = this._activeEventFor(l, m);
+    if (evt) facts.push(`市場の動き：${evt}`);
     return facts.join('\n');
   },
 
-  async generateListingContent(listing) {
+  // 出品内容の解析：INTRO は複数行可。行頭の空白・**太字**・全角コロン・全角｜も受ける
+  _parseListingContent(raw, sellerName) {
+    const KEY = /^\s*\**\s*(INTRO|COMMENT|SELLER)\s*\**\s*[:：]\s*\**\s*(.*)$/i;
+    const introParts = [];
+    const comments = [];
+    let inIntro = false;
+    String(raw || '').replace(/\r/g, '').split('\n').forEach(line => {
+      if (/^\s*```/.test(line)) return;
+      const mm = line.match(KEY);
+      if (mm) {
+        const key = mm[1].toUpperCase();
+        const val = mm[2].replace(/\**\s*$/, '').trim();
+        inIntro = false;
+        if (key === 'INTRO') {
+          if (val) introParts.push(val);
+          inIntro = true;
+        } else if (key === 'COMMENT') {
+          const cm = val.match(/^(.+?)\s*[|｜]\s*(.+)$/);
+          if (cm) comments.push({ name: cm[1].replace(/\*/g, '').trim(), text: cm[2].trim(), isSeller: false });
+        } else if (val) {
+          comments.push({ name: sellerName, text: val, isSeller: true });
+        }
+        return;
+      }
+      if (inIntro) introParts.push(line.trim());
+    });
+    const intro = introParts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { intro, comments };
+  },
+
+  // token：_runGenerate 发的令牌。回来时令牌已被换掉（再生成／价格变动／转 SOLD）就丢弃结果
+  async generateListingContent(listing, token) {
     const ge = this._goodsById(listing.goodsEntryId);
     let ctx = '';
     if (typeof Forum !== 'undefined' && Forum.getWorldContext) {
-      try { ctx = Forum.getWorldContext() || ''; }
+      try { ctx = Forum.getWorldContext({ audience: 'magazine' }) || ''; }
       catch (e) { console.warn('[Mercari] getWorldContext 取得失败，降级为空上下文', e); }
     }
+    const accessRule = ctx ? Utils.PROMPTS.infoAccessRule('market') : '';
     const sys = 'あなたはフリマアプリ「メルカリ」のリアルなシミュレーターです。'
-      + '指定された出品について、出品者の商品説明文と、買い手たちのコメント欄を生成します。'
-      + '世界観・キャラ・物語に沿って、生っぽく書いてください。';
+      + '指定された出品について、出品者の商品説明文と、買い手たちのコメント欄を生成します。';
     const userMsg =
-      `${ctx}\n\n【出品情報】\n${this._listingPromptFacts(listing, ge)}\n\n` +
+      (ctx ? `${ctx}\n${accessRule}\n` : '') +
+      `【出品情報】\n${this._listingPromptFacts(listing, ge)}\n\n` +
       `【指示】\n` +
-      `・出品者の「商品の説明」を1〜3文。\n` +
-      `・買い手のコメントを3〜6件。転売ヤーなら高額を咎める声・他出品者を案内する声を、` +
-      `偽物出品なら刻印や印刷など違和感を指摘して見抜く買い手を、自然に混ぜる。\n` +
+      `・出品者の「商品の説明」。長さや書き方は出品者によって違ってよい。\n` +
+      `・買い手のコメントを1件以上。件数と中身は、この出品の価格・状態・出品者・出品状況・市場の動きから自然に決める。全員が同じ用件にならないこと。\n` +
+      `・転売ヤーの出品なら高額を咎める声が、偽物出品ならこの商品に即した違和感を指摘して見抜く買い手が混ざる。出品者本人は普通の出品者として振る舞う。\n` +
+      `・作品の人気や話題が値付けやコメントの温度に出てもよいが、公開済みの内容と矛盾することや、まだ出ていない展開は書かない。\n` +
       `・出品者本人の返信コメントが入ってもよい。\n` +
       `【出力形式（厳守）】\n` +
-      `INTRO: 商品説明文\n` +
+      `INTRO: 商品説明文（複数行可）\n` +
       `COMMENT: 買い手名|本文\n` +
       `SELLER: 出品者の返信本文\n` +
       `（COMMENT / SELLER 行を必要数）`;
@@ -697,19 +764,12 @@ const Mercari = {
     const raw = await Utils.callChatAPI(
       [{ role:'user', content: userMsg }], sys, this._apiConfig());
 
-    // 解析
-    const intro = (raw.match(/^INTRO:\s*(.+)$/m) || [])[1] || '';
-    const comments = [];
-    raw.split('\n').forEach(line => {
-      let mm;
-      if ((mm = line.match(/^COMMENT:\s*(.+?)\|(.+)$/))) {
-        comments.push({ name: mm[1].trim(), text: mm[2].trim(), isSeller:false });
-      } else if ((mm = line.match(/^SELLER:\s*(.+)$/))) {
-        comments.push({ name: listing.sellerName, text: mm[1].trim(), isSeller:true });
-      }
-    });
+    if (token && (!this._genBusy || this._genBusy.get(listing.id) !== token)) return false;   // 已作废
 
-    listing.sellerIntro = intro.trim();
+    const { intro, comments } = this._parseListingContent(raw, listing.sellerName);
+    if (!intro && !comments.length) throw new Error('mercari: empty or unparsable response');
+
+    listing.sellerIntro = intro;
     listing.comments = comments;
     listing.aiGenerated = true;
 
@@ -719,18 +779,38 @@ const Mercari = {
       listing.flaggedFake = true;
     }
     Utils.saveData();
+    return true;
+  },
+
+  // ── 生成锁（只在内存，不进存档）──
+  _genBusy: null,   // Map<listingId, token>
+  _isGenerating(l) { return !!(this._genBusy && l && this._genBusy.has(l.id)); },
+  // 出品内容作废：价格大变 / 转 SOLD / 市場イベント → 清缓存，并让在飞的请求回来时丢弃结果
+  _invalidate(l) {
+    l.aiGenerated = false; l.sellerIntro = ''; l.comments = [];
+    if (this._genBusy) this._genBusy.delete(l.id);
+  },
+  _runGenerate(listing) {
+    this._genBusy = this._genBusy || new Map();
+    if (listing.aiGenerated || this._genBusy.has(listing.id)) return Promise.resolve(false);
+    const token = {};
+    this._genBusy.set(listing.id, token);
+    return this.generateListingContent(listing, token)
+      .finally(() => { if (this._genBusy.get(listing.id) === token) this._genBusy.delete(listing.id); });
   },
 
   // 懒加载触发：详情页若未生成则异步生成、完成后重渲
   _maybeGenerate(listing) {
-    if (listing.aiGenerated || listing._generating) return;
-    listing._generating = true;
+    if (listing.aiGenerated || this._isGenerating(listing)) return;
+    const p = this._runGenerate(listing);
     const root = document.getElementById('mercari-body');
     const slot = root && root.querySelector('.mc-d-desc');
     if (slot) slot.innerHTML = `<span class="mc-dim">${I18n.t('mc.generating', '生成中…')}</span>`;
-    this.generateListingContent(listing)
-      .catch(e => { console.error('[Mercari] 生成失败', e); })
-      .finally(() => { listing._generating = false;
+    p.catch(e => {
+        console.error('[Mercari] 生成失败', e);
+        (Utils.toast || Utils.showToast || function(){}).call(Utils, I18n.t('t.mc_gen_failed', '生成に失敗しました。「再生成」でもう一度試せます'));
+      })
+      .finally(() => {
         if (this.currentScreen === 'detail' && this.currentListingId === listing.id) this.render(); });
   },
 

@@ -117,12 +117,14 @@ const WorldBook = {
             const keysPreview = entry.keys ? entry.keys.slice(0, 3).join(', ') : '';
             const contentPreview = (entry.content || '').slice(0, 50).replace(/\n/g, ' ');
             const dimStyle = isEnabled ? '' : 'opacity:0.4;';
+            const posLabel = entry.position === 'first' ? '最前' : (entry.position === 'last' ? '最后' : '');
+            const posBadge = posLabel ? `<span style="font-size:11px;font-weight:400;color:#888;border:1px solid #ccc;border-radius:8px;padding:1px 7px;margin-left:8px;white-space:nowrap;">${posLabel}</span>` : '';
             return `
                 <div class="settings-card" style="margin-bottom:12px;">
                     <div style="padding:12px 16px;">
                         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:10px;">
                             <div style="font-weight:600;font-size:15px;${isEnabled ? '' : 'text-decoration:line-through;opacity:0.45;'}cursor:pointer;"
-                                onclick="WorldBook.openEntry('${entry.id}')">${this._escapeHtml(entry.title)}</div>
+                                onclick="WorldBook.openEntry('${entry.id}')">${this._escapeHtml(entry.title)}${posBadge}</div>
                             <label class="wb-toggle" title="${isEnabled ? '点击关闭' : '点击开启'}">
                                 <input type="checkbox" ${isEnabled ? 'checked' : ''} onchange="WorldBook.toggleEntry('${entry.id}',this.checked)">
                                 <span class="wb-toggle-slider"></span>
@@ -147,6 +149,7 @@ const WorldBook = {
         document.getElementById('entryTitle').value = '';
         document.getElementById('entryKeys').value = '';
         document.getElementById('entryContent').value = '';
+        this._setPositionField('default');
         Navigation.goTo('entryEditor');
     },
 
@@ -162,7 +165,23 @@ const WorldBook = {
         document.getElementById('entryTitle').value = entry.title;
         document.getElementById('entryKeys').value = entry.keys ? entry.keys.join(', ') : '';
         document.getElementById('entryContent').value = entry.content;
+        this._setPositionField(entry.position);
         Navigation.goTo('entryEditor');
+    },
+
+    // 插入位置：只存 'first' / 'last'，默认位置不落字段（老数据缺字段 = 默认）
+    _normPosition(v) { return (v === 'first' || v === 'last') ? v : 'default'; },
+    _setPositionField(v) {
+        const el = document.getElementById('entryPosition');
+        if (el) el.value = this._normPosition(v);
+    },
+    _readPositionField() {
+        const el = document.getElementById('entryPosition');
+        return this._normPosition(el ? el.value : 'default');
+    },
+    _applyPosition(entry, pos) {
+        if (pos === 'first' || pos === 'last') entry.position = pos;
+        else delete entry.position;
     },
 
     // 保存条目
@@ -176,6 +195,7 @@ const WorldBook = {
         }
 
         const keys = keysStr.split(',').map(k => k.trim()).filter(k => k);
+        const position = this._readPositionField();
 
         const book = AppState.data.worldBooks.find(b => b.id === this.currentBookId);
         if (!book) return;
@@ -189,15 +209,18 @@ const WorldBook = {
                 entry.title = title;
                 entry.keys = keys;
                 entry.content = content;
+                this._applyPosition(entry, position);
             }
         } else {
             // 创建新条目
-            book.entries.push({
+            const entry = {
                 id: Utils.generateId(),
                 title: title,
                 keys: keys,
                 content: content
-            });
+            };
+            this._applyPosition(entry, position);
+            book.entries.push(entry);
         }
 
         Utils.saveData();
@@ -240,18 +263,32 @@ const WorldBook = {
         let title = (st && typeof st.comment === 'string' && st.comment.trim())
             ? st.comment.trim() : '';
         if (!title) title = keys[0] || '未命名条目';
-        return {
+        const out = {
             id: Utils.generateId(),
             title: title,
             keys: keys,
             content: (st && typeof st.content === 'string') ? st.content : '',
             enabled: !(st && st.disable === true)
         };
+        // 位置：Perigee 自己导出的文件带 perigeePosition，原样读回。
+        // 酒馆原生文件只认「靠近对话末尾」的：2/3 = 作者注释前后，4 = 按深度且深度 ≤ 4 → 最后；
+        // 深度更大的按深度条目在酒馆里本来就是垫底的背景，归默认。
+        // 酒馆的 0（角色定义之前）是它的出厂默认值，不能当成「最前」，否则导入的条目会全部挪到最前。
+        const pp = st && st.perigeePosition;
+        if (pp === 'first' || pp === 'last') out.position = pp;
+        else if (pp !== 'default' && st && (st.position === 2 || st.position === 3
+            || (st.position === 4 && !(Number(st.depth) > 4)))) {
+            out.position = 'last';
+            out._lastFromST = true;   // 仅供导入提示计数，落库前删除
+        }
+        return out;
     },
 
     // Perigee 条目 → SillyTavern 条目（补齐 ST 默认字段）
     _perigeeEntryToST(entry, index) {
+        const pos = this._normPosition(entry.position);
         return {
+            perigeePosition: pos,
             uid: index,
             key: Array.isArray(entry.keys) ? entry.keys.slice() : [],
             keysecondary: [],
@@ -263,14 +300,14 @@ const WorldBook = {
             selectiveLogic: 0,
             addMemo: true,
             order: 100,
-            position: 0,
+            position: pos === 'last' ? 4 : 0,
             disable: entry.enabled === false,
             excludeRecursion: false,
             preventRecursion: false,
             delayUntilRecursion: false,
             probability: 100,
             useProbability: true,
-            depth: 4,
+            depth: pos === 'last' ? 0 : 4,
             group: '',
             groupOverride: false,
             groupWeight: 100,
@@ -374,11 +411,25 @@ const WorldBook = {
         if (advancedCount > 0) {
             msg += I18n.t('t.wb_imported_advanced', { n: advancedCount });
         }
-        Utils.showToast(msg, advancedCount > 0 ? 5000 : 3000);
+        const lastCount = this._lastImportLastCount || 0;
+        this._lastImportLastCount = 0;
+        if (lastCount > 0) {
+            msg += I18n.t('t.wb_imported_last', { n: lastCount });
+        }
+        Utils.showToast(msg, lastCount > 0 ? 8000 : (advancedCount > 0 ? 5000 : 3000));
+    },
+
+    // 数出「因酒馆位置被设成最后」的条目，并摘掉临时标记（落库前调用）
+    _countLastFromST(book) {
+        let n = 0;
+        (book && book.entries || []).forEach(e => { if (e._lastFromST) { n++; delete e._lastFromST; } });
+        this._lastImportLastCount = n;
+        return n;
     },
 
     // 把解析结果落地到 worldBooks（含同名分支）
     _applyImportedBook(result) {
+        this._countLastFromST(result.book);
         if (!AppState.data.worldBooks) AppState.data.worldBooks = [];
         const books = AppState.data.worldBooks;
         const existing = books.find(b => b.name === result.book.name);

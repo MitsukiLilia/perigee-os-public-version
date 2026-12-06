@@ -266,6 +266,37 @@
     })();
     </script>
 
+    <!-- 0. 启动遮罩（v2.284.0）：应用初始化完成（perigee:app-ready）前一直盖着桌面。
+         开屏动画可以被点掉、也有 8 秒兜底，登录成功也会收起锁屏——这几条路以前都会直接亮出
+         还没初始化的桌面（默认底色、时间 12:00、没有图标）。有了这层，脚本没加载完时看到的是「加载中」。
+         层级：开屏动画 > 认证锁屏(99999) > 本遮罩 > 应用 -->
+    <div id="bootCover" style="position:fixed; inset:0; z-index:99990; background:#fbfbfa; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:0 32px; text-align:center; font-family:-apple-system,BlinkMacSystemFont,sans-serif; color:#8a8a8a; font-size:13px; letter-spacing:1px;">
+        <div id="bootCoverText"></div>
+        <button id="bootCoverReload" type="button" style="display:none; padding:10px 22px; background:#fbfbfa; border:1px solid #c9c9c9; border-radius:10px; color:#555; font-size:13px; cursor:pointer;"></button>
+    </div>
+    <script>
+    (function () {
+        var cover = document.getElementById('bootCover');
+        var text = document.getElementById('bootCoverText');
+        var btn = document.getElementById('bootCoverReload');
+        var l = 'zh';
+        try { l = localStorage.getItem('perigee_lang_mirror') || 'zh'; } catch (e) {}
+        var T = {
+            zh: ['加载中…', '网络有点慢，还在加载…', '重新加载'],
+            ja: ['読み込み中…', '通信が遅いようです。読み込みを続けています…', '再読み込み'],
+            en: ['Loading…', 'The network is slow. Still loading…', 'Reload']
+        }[l] || null;
+        if (!T) T = ['加载中…', '网络有点慢，还在加载…', '重新加载'];
+        text.textContent = T[0];
+        btn.textContent = T[2];
+        btn.onclick = function () { location.reload(); };
+        var slowTimer = setTimeout(function () { text.textContent = T[1]; btn.style.display = ''; }, 10000);
+        function done() { clearTimeout(slowTimer); cover.remove(); }
+        if (window.__perigeeAppReady) done();
+        else document.addEventListener('perigee:app-ready', done);
+    })();
+    </script>
+
     <!-- 0. 认证锁屏 -->
     <div id="auth-screen" style="display:none; position:fixed; inset:0; z-index:99999; background:linear-gradient(135deg,#0a0a2e 0%,#1a1a4e 50%,#0d0d3a 100%); display:flex; align-items:center; justify-content:center; font-family:-apple-system,BlinkMacSystemFont,sans-serif;">
         <div style="text-align:center; padding:40px; max-width:320px; width:100%;">
@@ -283,16 +314,27 @@
         </div>
     </div>
     <script>
+    // v2.284.0：已登录的人在这里就同步收起锁屏。以前要等 DOMContentLoaded（全部脚本加载完）才收，
+    // 网络卡住时开屏 8 秒兜底退场后，已登录的人会看到登录界面、以为被登出了。
+    try {
+        if (localStorage.getItem('perigee_auth') === 'granted') document.getElementById('auth-screen').style.display = 'none';
+    } catch (e) {}
     // Pages 版走 Cloudflare Worker 认证门（私有 VPS 版用相对 /api/*）
     const AUTH_ENDPOINT = 'https://perigee-auth.mitsuki1wang.workers.dev';
     async function checkAuth() {
         if (localStorage.getItem('perigee_auth') === 'granted') {
             try {
+                // 8 秒没回就当网络问题放过（与下方「网络错误不登出」同一态度）
+                const ctl = new AbortController();
+                const timer = setTimeout(() => ctl.abort(), 8000);
                 const res = await fetch(AUTH_ENDPOINT, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({check: true})
+                    body: JSON.stringify({check: true}),
+                    signal: ctl.signal,
+                    cache: 'no-store'
                 });
+                clearTimeout(timer);
                 const data = await res.json();
                 if (data.open === false) {
                     localStorage.removeItem('perigee_auth');
@@ -1066,7 +1108,7 @@
             <!-- v2.76.0 Phase 4: 个人首页（默认显示）-->
             <div id="pixivProfileHome">
                 <!-- Hero 区 -->
-                <div class="pixiv-profile-hero">
+                <div class="pixiv-profile-hero" role="button" tabindex="0" onclick="PixivNovel.openSelfProfilePage()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();PixivNovel.openSelfProfilePage()}">
                     <div class="pixiv-profile-avatar" id="pixivProfileAvatar"></div>
                     <div class="pixiv-profile-info">
                         <div class="pixiv-profile-name" id="pixivProfileName">Perigee 用户</div>
@@ -1107,7 +1149,7 @@
                 <!-- Section: 关联 -->
                 <div class="pixiv-profile-section-label" data-i18n="pixiv.profile_section_relation">关联</div>
                 <div class="pixiv-profile-menu-list">
-                    <button class="pixiv-profile-row" onclick="PixivNovel.showProfilePlaceholder('follow')">
+                    <button class="pixiv-profile-row" onclick="PixivNovel.openFollowListPage()">
                         <span class="pixiv-profile-row-label" data-i18n="pixiv.profile_follow">关注</span>
                         <span class="pixiv-profile-row-arrow">›</span>
                     </button>
@@ -1509,6 +1551,10 @@
         <div class="pixiv-toc-window">
             <div id="pixivTocContent"></div>
         </div>
+        <!-- 目录右上角「⋯」菜单（内容由 toggleTocMoreSheet 动态填充；放在目录弹窗里才能盖在它上面） -->
+        <div class="pixiv-reader-more-backdrop" id="pixivTocMoreBackdrop"
+            onclick="PixivNovel.closeTocMoreSheet()"></div>
+        <div class="pixiv-reader-more-sheet" id="pixivTocMoreSheet"></div>
     </div>
 
     <!-- Pixiv 作品详情 Modal (v2.74.2 Phase 2) -->
@@ -2005,6 +2051,7 @@
                     <select id="apiMode">
                         <option value="openai" data-i18n="api.mode_openai">OpenAI 兼容</option>
                         <option value="google">Google AI Studio</option>
+                        <option value="vertex">Google Vertex AI</option>
                         <option value="claude">Claude API</option>
                         <option value="deepseek">DeepSeek API</option>
                         <option value="openrouter">OpenRouter</option>
@@ -2023,8 +2070,18 @@
                 </div>
 
                 <div class="setting-row">
-                    <label>API Key</label>
+                    <label id="apiKeyLabel">API Key</label>
                     <input type="password" id="apiKey" placeholder="输入密钥" data-i18n-placeholder="api.key_ph">
+                    <div id="vertexAuthPanel" style="display:none;">
+                        <div style="display:flex; gap:8px; align-items:center;">
+                            <button id="vertexImportBtn" type="button" class="glass-btn small" style="width:auto; margin:0; flex-shrink:0;" data-i18n="api.vertex_import">导入凭证 JSON</button>
+                            <span id="vertexCredStatus" style="font-size:11px; color:#999; flex:1; min-width:0; word-break:break-all;"></span>
+                        </div>
+                        <input type="file" id="vertexJsonFile" accept=".json,application/json" style="display:none;">
+                        <label style="display:block; margin-top:14px;" data-i18n="api.vertex_region">区域</label>
+                        <input type="text" id="vertexRegion" placeholder="global" autocapitalize="off" autocomplete="off" spellcheck="false">
+                        <p style="font-size:10px; color:#999; margin-top:4px; margin-bottom:0;" data-i18n="api.vertex_note">* 导入在 Google Cloud 下载的服务账号 JSON。凭证只保存在这台设备上，请求由浏览器直接发给 Google。区域一般填 global</p>
+                    </div>
                 </div>
 
                 <div class="setting-row">
@@ -2205,7 +2262,7 @@
                         <div style="display:flex;align-items:center;gap:8px;">
                             <span style="flex:1;" data-i18n="api.imggen_pixiv">Pixiv 插画</span>
                         </div>
-                        <select id="imageModulePreset_pixiv" style="width:100%;margin-top:4px;">
+                        <select id="imageModulePreset_pixiv" class="ui-select" style="margin-top:4px;">
                             <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
                         </select>
                     </div>
@@ -2214,7 +2271,7 @@
                         <label style="display:flex;align-items:center;gap:8px;">
                             <input type="checkbox" id="imageGenTwitter" checked> <span data-i18n="api.imggen_twitter">推特（ツイート挿絵）</span>
                         </label>
-                        <select id="imageModulePreset_twitter" style="width:100%;margin-top:4px;">
+                        <select id="imageModulePreset_twitter" class="ui-select" style="margin-top:4px;">
                             <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
                         </select>
                         <p style="font-size:10px; color:#999; margin:2px 0 0;" data-i18n="api.imggen_twitter_wandoro_note">* ワンドロ的插画生成跟随这里的设置</p>
@@ -2224,7 +2281,7 @@
                         <label style="display:flex;align-items:center;gap:8px;">
                             <input type="checkbox" id="imageGenMelonbooks" checked> <span data-i18n="api.imggen_melon">メロンブックス（同人誌表紙）</span>
                         </label>
-                        <select id="imageModulePreset_melonbooks" style="width:100%;margin-top:4px;">
+                        <select id="imageModulePreset_melonbooks" class="ui-select" style="margin-top:4px;">
                             <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
                         </select>
                     </div>
@@ -2233,7 +2290,7 @@
                         <label style="display:flex;align-items:center;gap:8px;">
                             <input type="checkbox" id="imageGenGoods"> <span data-i18n="api.imggen_goods">官方周边（商品图）</span>
                         </label>
-                        <select id="imageModulePreset_goods" style="width:100%;margin-top:4px;">
+                        <select id="imageModulePreset_goods" class="ui-select" style="margin-top:4px;">
                             <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
                         </select>
                     </div>
@@ -2245,8 +2302,11 @@
                     <div class="setting-row">
                         <label>NovelAI Model</label>
                         <select id="naiModel">
-                            <option value="nai-diffusion-4-curated-preview">V4.5 Curated</option>
-                            <option value="nai-diffusion-4-5-full" selected>V4.5 Full</option>
+                            <option value="nai-diffusion-5-full" selected>V5 Full</option>
+                            <option value="nai-diffusion-5-curated">V5 Curated</option>
+                            <option value="nai-diffusion-4-5-full">V4.5 Full</option>
+                            <option value="nai-diffusion-4-5-curated">V4.5 Curated</option>
+                            <option value="nai-diffusion-4-curated-preview">V4 Curated (Preview)</option>
                         </select>
                     </div>
                     <div class="setting-row">
@@ -2316,6 +2376,14 @@
                 </div>
 
                 <button id="saveImageApiBtn" class="glass-btn primary" data-i18n="api.save_image">Save Image API Settings</button>
+
+                <!-- 画手画风池（v2.294.0）：推特粉丝画手的配图用。改动即存 -->
+                <div class="setting-row" style="margin-top:18px;">
+                    <label data-i18n="api.art_pool_label">画手画风池（推特）</label>
+                    <p style="font-size:10px; color:#999; margin:2px 0 8px;" data-i18n="api.art_pool_note">* 推特上粉丝画手的图会按账号固定用其中一条，整段替换上面的默认正面提示词；官方号的图不受影响。关注的画手可以在他的主页里改。修改后自动保存。</p>
+                    <div id="artStylePoolList"></div>
+                    <button class="glass-btn small" style="width:auto; margin:0;" onclick="ArtStylePool.add()" data-i18n="api.art_pool_add">添加一条画风</button>
+                </div>
             </div>
 
             <!-- Video Generation API (Seedance / MiniMax H3) -->
@@ -2988,6 +3056,15 @@
                     <label>条目内容</label>
                     <textarea id="entryContent" rows="10" placeholder="详细描述此条目的相关信息..."></textarea>
                 </div>
+                <div class="setting-row">
+                    <label>插入位置</label>
+                    <select id="entryPosition">
+                        <option value="first">最前（世界观设定之前 · 适合架空前提、全局总纲）</option>
+                        <option value="default" selected>默认（世界观设定之后 · 适合常规人物与设定）</option>
+                        <option value="last">最后（剧情时间线之后 · 适合模型总漏掉的规矩、近期重点）</option>
+                    </select>
+                    <p style="font-size:11px; color:#999; margin-top:4px;">* 剧情时间线很长，「最后」离模型动笔最近、盯得最紧，但放多了会互相冲淡，只留给最要紧的几条。放在「最后」不会绕过「只讨论已播出内容」的限制。LINE 聊天不受这个设置影响</p>
+                </div>
             </div>
         </div>
     </div>
@@ -3219,7 +3296,7 @@
                 <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;">
                     <span data-i18n="dp.input_title">原稿台词</span>
                     <select id="dpSourceLang"
-                        style="font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid #ddd;background:transparent;">
+                        style="font-size:12px;padding:3px 6px;border-radius:6px;border:1px solid var(--border-medium);background:var(--bg-secondary);color:var(--text-primary);">
                         <option value="zh">中文</option>
                         <option value="en">English</option>
                     </select>
@@ -4382,11 +4459,6 @@
             </div>
 
             <div style="margin-bottom: 12px;">
-                <label style="display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px;" data-i18n="music.field_engine">生成方式</label>
-                <select id="musicEngine" style="width: 100%; padding: 10px; border: 1px solid var(--border-light); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); font-family: inherit; font-size: 14px;"></select>
-            </div>
-
-            <div style="margin-bottom: 12px;">
                 <label style="display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px;">
                     <span data-i18n="music.field_plot">関連プロット</span>
                     <span style="font-weight: 400; opacity: 0.7;" data-i18n="music.optional">（任意）</span>
@@ -4407,8 +4479,8 @@
                     style="width: 100%; font-size: 13px; line-height: 1.6;"></textarea>
             </div>
 
-            <div style="font-size: 12px; color: var(--text-secondary); opacity: 0.7; margin-bottom: 14px; padding: 10px; background: var(--bg-card); border-radius: 8px; line-height: 1.6;" id="musicGenStepsNote" data-i18n="music.gen_steps_note">
-                生成は 3 段階：①LLMで歌詞執筆 → ②LLMで音楽スタイル prompt 生成 → ③MiniMaxで楽曲合成（30秒〜2分）。途中段階でも歌詞は保存されます。
+            <div style="font-size: 12px; color: var(--text-secondary); opacity: 0.7; margin-bottom: 14px; padding: 10px; background: var(--bg-card); border-radius: 8px; line-height: 1.6;" id="musicGenStepsNote" data-i18n="music.gen_steps_note_suno">
+                生成は 2 段階：①作詞（モデルを 2 回呼び出します：物語を依頼書にまとめ、その依頼書から歌詞を書きます）→ ②Suno 用スタイルタグ生成。完成後、スタイルと歌詞をコピーして Suno の Custom モードに貼り付けてください。
             </div>
 
             <div class="modal-actions">
@@ -4966,6 +5038,10 @@
             <label style="font-size:12px; color:#888; display:block; margin-top:10px; margin-bottom:5px;" data-i18n="forum.npc_handle_label">账号（可选）</label>
             <input type="text" id="npcHandle" placeholder="如：tanaka_ichiro（不需要带 @）" data-i18n-placeholder="forum.npc_handle_placeholder">
             <p style="font-size:10px; color:var(--text-tertiary); margin-top:2px;" data-i18n="forum.npc_handle_hint">推特上显示为 @账号；语音播报时不会念账号</p>
+            <label style="display:flex; align-items:flex-start; gap:6px; font-size:12px; color:var(--text-secondary); margin-top:8px; cursor:pointer;">
+                <input type="checkbox" id="npcNoTwitter" style="width:auto; margin:2px 0 0 0; flex:none;">
+                <span data-i18n="forum.npc_no_twitter">这个人没有推特账号（不发推、不回复；相关消息由官方号等其他人发）</span>
+            </label>
             <label style="font-size:12px; color:#888; display:block; margin-top:10px; margin-bottom:5px;" data-i18n="forum.npc_persona_label">人设・发言风格（可选）</label>
             <textarea id="npcPersona" rows="4" placeholder="例：自称「僕」。常用🌙表情。喜欢便利店炸鸡。官方告知语气郑重、日常推文松弛……" data-i18n-placeholder="forum.npc_persona_placeholder" style="width:100%; box-sizing:border-box; resize:vertical;"></textarea>
             <p style="font-size:10px; color:var(--text-tertiary); margin-top:2px;" data-i18n="forum.npc_persona_hint">推文・引用转推・DM・Space・杂志访谈等所有发言都会参照；留空则和以前一样</p>

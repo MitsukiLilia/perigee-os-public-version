@@ -285,6 +285,17 @@ const Twitter = {
         return acc ? (acc.name || I18n.t('tw.id_default_name', '私のアカウント')) : I18n.t('tw.you_label', 'あなた');
     },
 
+    // X のアカウントを持つ NPC だけ（NPC 編集で「推特账号なし」にした人物を除く）。一覧・選択肢・生成の名簿はこれを使う
+    _xNpcs() {
+        return (AppState.data.broadcast.officialNpcs || []).filter(n => n && !n.noTwitter);
+    },
+    // AI に発信させてよい NPC：アカウントを持ち、かつユーザーが今その身分で操作していない人物
+    // （自分が使っている公式アカウントが勝手にツイート・返信するのを防ぐ）
+    _aiNpcs() {
+        const me = this._getActiveIdentity();
+        return this._xNpcs().filter(n => !(me.type === 'npc' && n.id === me.npcId));
+    },
+
     // 获取当前激活账号的身份信息（统一接口）
     // 返回 { type: 'personal'|'npc', accountId, name, handle, letter, color, avatarImage, isNpc, npcId, isReal, bio }
     _getActiveIdentity() {
@@ -920,14 +931,17 @@ const Twitter = {
     async _generateNpcTweets() {
         const t = this._ensureData();
         const forumData = AppState.data.forumData || {};
-        const npcs = AppState.data.broadcast.officialNpcs || [];
-        if (npcs.length === 0) {
+        const allNpcs = AppState.data.broadcast.officialNpcs || [];
+        if (allNpcs.length === 0) {
             Utils.showToast(I18n.t('t.tw_add_npc_in_broadcast', '放送局でNPCを追加してください'));
             return;
         }
+        // 発信者候補：アカウントを持たない人物と、ユーザーが今使っている公式身分は除く
+        const npcs = this._aiNpcs();
+        if (npcs.length === 0) return;
 
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
-        const noContextRule = !worldContext.trim() ? '\n⚠️ 作品設定が未入力です。キャラクター関係・CP・主題歌・ストーリーイベントなど具体的な情報は一切言及しないこと。開播前の期待・スタッフの意気込み・制作進捗報告など一般的な内容にとどめること。\n' : '';
+        const noContextRule = !worldContext.trim() ? '\n⚠️ 作品設定が未入力です。キャラクター名・キャラクター関係・CP・主題歌・ストーリーイベントなど具体的な情報は一切言及しないこと。放送前の期待・スタッフの意気込み・制作進捗報告など一般的な内容にとどめること。\n' : '';
 
         // 各 NPC の最近の投稿（24h 以内、ユーザーが NPC として投稿したもの + AI 生成の NPC 投稿の合算）を集約 — 重複トピック防止
         const RECENT_WINDOW = 24 * 60 * 60 * 1000;
@@ -964,11 +978,10 @@ const Twitter = {
         }).join('\n');
 
         const dedupRule = npcRecent.size > 0 ? `
-【厳守ルール — 直近の投稿との重複禁止】
-- 上記「直近24時間の投稿」と同じトピック・同じイベント（イラスト感謝・特定話放送ありがとう・特定告知の言及など）を別のNPCに重複させないこと
-- 同じNPCが既に発信した話題を再度蒸し返さないこと
-- すでに投稿された画像・告知・ハッシュタグを別の文面で焼き直さないこと
-- 必ず「まだ言及されていない切り口・別のトピック」を選ぶこと
+【直近の投稿との重複禁止】
+- 上記「直近24時間の投稿」と同じトピック・同じ出来事を、同じNPCにも別のNPCにも繰り返させないこと。文面を変えた焼き直しも同じ
+- まだ触れられていない切り口・別のトピックを選ぶこと
+- 既存ツイートを ACTION: QUOTE で引用して触れるのは重複に当たらない
 ` : '';
 
         // 引用候補プール — 直近 24h 内の NPC 視点ツイート（ユーザーが NPC 身份で投稿したもの + AI 生成 staff ツイート）
@@ -983,7 +996,7 @@ const Twitter = {
             if (!tw.id || !tw.content) return;
             if ((nowTs - (tw.timestamp || 0)) > RECENT_WINDOW) return;
             if ((quotedCount.get(tw.id) || 0) >= 2) return;
-            const npc = npcs.find(n => n.id === npcId);
+            const npc = allNpcs.find(n => n.id === npcId);   // 引用元にはユーザーが公式身分で投稿したものも含める
             if (!npc) return;
             quotePool.push({
                 tweetId: tw.id, isNpc,
@@ -1027,31 +1040,32 @@ ${quoteListLines}
 
         const systemPrompt = `あなたはアニメ作品のSNSシミュレーターです。
 公式キャラクター・スタッフアカウントがX（Twitter）に投稿するリアルな日本語ツイートを生成してください。
-最新エピソードへの反応、制作裏話のヒント、ファンへの感謝、キャラクターの声など、自然な内容にすること。
+それぞれの立場と人柄から出る、自然な内容にすること。
 ${noContextRule}
 作品設定（以下の事実のみ使用し、捏造しないこと）:
 ${worldContext || '（未設定）'}
 ${Utils.PROMPTS.infoAccessRule()}
+※発信者は公式・関係者本人だが、公の場で言える範囲は上の制限と同じ。未公開の内容や今後の展開は漏らさないこと。
 公式NPCアカウント:
 ${npcList}
 ${dedupRule}
 ${quoteSection}
 ルール:
-- キャラクターの声で書くこと — 「└ 設定:」があるNPCはその性格・発言スタイル（一人称・口癖・絵文字の癖など）を最優先で再現すること。設定のないNPCのみ職業から推測: 声優はカジュアルで温かく、監督は意味深で情熱的、キャラクターはキャラとして発言
-- 自然な日本語Twitterの慣習を使うこと: ハッシュタグ（#アニメ名）、絵文字、短文
-- 設定にない剧情イベントを捏造しないこと
-- トーンを混ぜること: 盛り上がり、感謝、ミステリアス、遊び心
-- 合計4〜6ツイート、NPCごとに1つ（同じNPCを繰り返さない）
-- 内訳目安：約70%は新主題ツイート（ACTION: NEW）、約30%は既存ツイートへの引用（ACTION: QUOTE）。引用候補が0件の場合は全部 NEW で構わない
+- 「└ 設定:」があるNPCはその性格・発言スタイル（一人称・口癖・絵文字の癖など）を最優先で再現すること。設定のないNPCは役職から自然に想像できる範囲で書くこと
+- ハッシュタグや絵文字の使い方、文の長さは人によって違う。全員を同じ調子にしないこと
+- 設定にないストーリーイベントを捏造しないこと
+- 合計4〜6ツイート。NPCごとに1つまで（同じNPCを繰り返さない）。NPCが少ない場合は人数分だけでよい
+- 既存ツイートへの引用（ACTION: QUOTE）は自然な場合だけ、全体の一部にとどめる。引用候補が0件の場合は全部 NEW
 - QUOTE は引用元の発信者と同じNPCにさせないこと（自分が自分の投稿を引用しない）
-
-出力フォーマット（厳守、全フィールド必須）:
+- NPC同士のやりとりが自然な場合は、ツイートの一部を別のNPCへの返信にしてよい（MENTIONS_NPC に相手の handle を記入）
+${this._blockedPromptRule()}
+出力フォーマット（厳守）:
 ---TWEET---
 NPC_NAME: [上記リストの名前と完全一致]
 ACTION: [NEW か QUOTE のいずれか]
 QUOTE_TWEET_ID: [QUOTE時のみ、引用候補の[Txx]ID。NEW時は NONE]
-MENTIONS_NPC: [返信先NPCの@handle、なければ空欄]
-CONTENT: [ツイート本文。NEWは1-4行、QUOTEは60-120字で引用元への感想・補足・現場視点]
+MENTIONS_NPC: [このツイート自体が別のNPCへの返信である場合のみ、そのNPCの@handle。そうでなければ NONE]
+CONTENT: [ツイート本文。QUOTE の場合は引用元へのコメント。長さは人と内容による]
 IMAGE_EMOJI: [画像を表すemoji1つ、画像なしの場合NONE。QUOTEは基本NONE]
 IMAGE_DESC: [画像の簡潔な説明10字以内、画像なしの場合NONE]
 IMAGE_TYPE: [photo/art/screenshot/behind_the_scenes/NONE]
@@ -1060,17 +1074,17 @@ REPLY_1: [ファン名]|[@handle]|[fan/industry/media]|[日本語のリプライ
 REPLY_1_TL: [REPLY_1 本文の中国語（簡体字）翻訳、1行]
 REPLY_2: [ファン名]|[@handle]|[fan/industry/media]|[日本語のリプライ]
 REPLY_2_TL: [REPLY_2 本文の中国語（簡体字）翻訳、1行]
-REPLY_3: [ファン名]|[@handle]|[fan/industry/media]|[日本語のリプライ]
-REPLY_3_TL: [REPLY_3 本文の中国語（簡体字）翻訳、1行]
 （リプライは必ず REPLY_n 行の直後に REPLY_n_TL 行を付けること。REPLY_n 行そのものは日本語のみ）
 
-- NEW ツイートの30〜40%に画像を添付すること（behind_the_scenesタイプの写真が自然）
-- NEWは3-4件、QUOTEは2-3件のファンリプライを生成すること。自然な会話のために、1-2件はNPC同士の返信にすること（MENTIONS_NPCにそのNPCのhandleを記入）。リプライには絵文字・顔文字を自然に使うこと。
+- 画像は NEW ツイートの一部だけに付ける
+- ファンリプライは各ツイート0〜3件。発信者や内容によって数が違ってよい（リプライが無いツイートは REPLY 行を書かない）
 ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
 
         const messages = [{ role: 'user', content: 'タイムラインを更新してください。最新の状況に基づいてNPCアカウントのツイートを生成してください。' }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
         const parsed = this._parseTweets(raw, npcs, shortIdMap);
+        // ブロック済みアカウントは埋め込みリプライからも落とす
+        parsed.forEach(p => { p.replies = (p.replies || []).filter(r => !this._isExcluded({ handle: r.handle, author: r.author })); });
 
         if (parsed.length === 0) return;
 
@@ -1108,11 +1122,11 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
         const now = Date.now();
         const IGNORE_MENTIONS = new Set(['blank', 'empty', 'none', '-', 'na', 'n/a', '']);
         for (const block of blocks) {
-            const nameMatch = block.match(/^NPC_NAME:\s*(.+)$/m);
+            const nameMatch = block.match(/^NPC_NAME:[ \t]*(.+)$/m);
             if (!nameMatch) continue;
             const rawName = nameMatch[1].trim();
             // MENTIONS_NPC: optional reply-to
-            const mentionsRaw = (block.match(/^MENTIONS_NPC:\s*(.*)$/m) || [])[1]?.trim() || '';
+            const mentionsRaw = (block.match(/^MENTIONS_NPC:[ \t]*(.*)$/m) || [])[1]?.trim() || '';
             const mentionsNpcHandle = !IGNORE_MENTIONS.has(mentionsRaw.toLowerCase()) ? mentionsRaw : null;
             // Content: stop before IMAGE_EMOJI, TRANSLATION or REPLY_
             const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
@@ -1123,7 +1137,7 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
             const translation = tlMatch ? tlMatch[1].trim() : null;
             // REPLY_n lines: 名前|@handle|type|content（訳は直後の REPLY_n_TL 行、無ければ null）
             const replies = [];
-            const replyRe = /^REPLY_(\d+):\s*(.+)$/mg;
+            const replyRe = /^REPLY_(\d+):[ \t]*(.+)$/mg;
             let rm;
             while ((rm = replyRe.exec(block)) !== null) {
                 const parts = rm[2].split('|');
@@ -1148,8 +1162,8 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
             if (!npc) continue;
 
             // ACTION + QUOTE_TWEET_ID（v2.61.3 引入）
-            const actionRaw = (block.match(/^ACTION:\s*(.+)$/m) || [])[1]?.trim().toUpperCase() || 'NEW';
-            const quoteIdRaw = (block.match(/^QUOTE_TWEET_ID:\s*(.+)$/m) || [])[1]?.trim() || '';
+            const actionRaw = (block.match(/^ACTION:[ \t]*(.+)$/m) || [])[1]?.trim().toUpperCase() || 'NEW';
+            const quoteIdRaw = (block.match(/^QUOTE_TWEET_ID:[ \t]*(.+)$/m) || [])[1]?.trim() || '';
             let quotedTweetId = null;
             let quotedTweetIsNpc = false;
             if (actionRaw === 'QUOTE' && shortIdMap && quoteIdRaw && quoteIdRaw.toUpperCase() !== 'NONE') {
@@ -1164,9 +1178,9 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
             }
 
             // 画像（オプション）— QUOTEには基本付かない
-            const imgEmoji = (block.match(/^IMAGE_EMOJI:\s*(.+)$/m) || [])[1]?.trim();
-            const imgDesc = (block.match(/^IMAGE_DESC:\s*(.+)$/m) || [])[1]?.trim();
-            const imgType = (block.match(/^IMAGE_TYPE:\s*(.+)$/m) || [])[1]?.trim();
+            const imgEmoji = (block.match(/^IMAGE_EMOJI:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const imgDesc = (block.match(/^IMAGE_DESC:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const imgType = (block.match(/^IMAGE_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim();
             const image = (!quotedTweetId && imgEmoji && imgEmoji !== 'NONE')
                 ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '' }
                 : null;
@@ -1205,7 +1219,7 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
         // ── cp_fan / organizer / radio_drama は従来通りファンダム段階（剧情集数）で制御 ──
         let phasePart;
         if (phase === 'early') {
-            phasePart = 'ファンダム初期段階（開播前〜序盤）。cp_fan / organizer / radio_drama は使用禁止（まだファンダムが成熟していないため）。使用可: fan, doujin_writer, doujin_artist, fanart_share, industry, media。';
+            phasePart = 'ファンダム初期段階（放送前〜序盤）。cp_fan / organizer / radio_drama は使用禁止（まだファンダムが成熟していないため）。使用可: fan, doujin_writer, doujin_artist, fanart_share, industry, media。';
         } else if (phase === 'mid') {
             phasePart = 'ファンダム中期段階。cp_fan / organizer は使用可。radio_drama はまだ禁止（ドラマCDはファンダム後期に登場）。';
         } else {
@@ -1219,7 +1233,7 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
         const t = this._ensureData();
         const forumData = AppState.data.forumData || {};
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
-        const noContextRule = !worldContext.trim() ? '\n⚠️ 作品設定が未入力です。キャラクター名・CP・主題歌・ストーリーイベント・ドラマCDなど具体的な作品情報は一切言及しないこと。開播前の期待・新作アニメへの一般的な反応・同人活動の日常トークにとどめること。cp_fanタイプは生成しないこと。\n' : '';
+        const noContextRule = !worldContext.trim() ? '\n⚠️ 作品設定が未入力です。キャラクター名・CP・主題歌・ストーリーイベント・ドラマCDなど具体的な作品情報は一切言及しないこと。放送前の期待・新作アニメへの一般的な反応・同人活動の日常トークにとどめること。cp_fan・radio_drama タイプは生成しないこと。PIXIV_PROMO は付けないこと。\n' : '';
         const phaseRule = this._getPhaseTypeRule();
         // 展会闸门：doujin_writer / doujin_artist 类型の即売会引导 + 全局禁令 / 即売会情報の注入に使う
         const eventGate = (typeof Melonbooks !== 'undefined' && Melonbooks.getEventTopicGate)
@@ -1228,58 +1242,70 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
         const doujinEventBit = eventGate.open ? '、同人誌即売会の話題' : '';
         const eventGatePrompt = eventGate.open
             ? `\n【同人即売会の状況】現在「${eventGate.stage === 'open' ? '開催中' : eventGate.stage === 'preopen' ? '開催間近' : '終了直後'}」の同人即売会: ${eventGate.events.map(e => e.name + (e.venue ? `（${e.venue}）` : '')).join('、')}。即売会関連のツイートはこの状況に即すること（話題の中心: ${eventGate.topics.join('・')}）。`
-            : `\n⚠️【同人即売会の禁止事項】現在、開催中・開催間近の同人即売会は存在しない。すべてのツイートタイプにおいて、同人即売会・同人イベント（コミケ / オンリー / オンライン即売会など）に関する話題 — 参加予定・新刊予告・戦利品・参加レポなど — を一切捏造・言及しないこと。`;
+            : `\n⚠️【同人即売会の禁止事項】現在、開催中・開催間近の同人即売会は存在しない。どのタイプのツイートでも、同人即売会・同人イベント（オンライン開催を含む）への参加・頒布物・戦利品・レポを捏造・言及しないこと。`;
+        // 即売会系タイプの説明は闸門が開いている時だけ載せる
+        const eventTypeLines = eventGate.open
+            ? '- event_promo: 即売会前のサークル参加告知・新刊予告\n- event_haul: 即売会の戦利品報告\n- event_repo: 即売会の参加レポ\n'
+            : '';
+
+        // 引用してよい公式・関係者ツイート（実在するものだけ。直近48時間・最大5件）
+        const _npcsAll = AppState.data.broadcast.officialNpcs || [];
+        const officialRecent = (t.npcTweets || [])
+            .filter(x => x.source !== 'fan' && x.npcId && x.content && !x.quotedTweetId && (Date.now() - (x.timestamp || 0)) < 48 * 60 * 60 * 1000)
+            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+            .map(x => { const n = _npcsAll.find(v => v.id === x.npcId); return n ? { name: n.name || n.role || '', handle: this._getNpcHandle(n), content: x.content } : null; })
+            .filter(Boolean)
+            .slice(0, 5);
+        const officialQuoteSection = officialRecent.length > 0
+            ? `\n【タイムラインにある公式・関係者のツイート】\n${officialRecent.map(o => `- ${o.name}（${o.handle}）: ${o.content.replace(/\n/g, ' ').slice(0, 100)}`).join('\n')}\n公式・関係者のツイートを引用する場合は、上の一覧にあるものだけを QUOTE_AUTHOR / QUOTE_HANDLE / QUOTE_CONTENT にそのまま写すこと。一覧に無い公式ツイートを作らないこと。ファン同士の引用はこの限りではない。\n`
+            : `\n【公式・関係者のツイートの引用】現在、引用できる公式・関係者のツイートは無い。公式・関係者のツイートを引用元として作らないこと（ファン同士の引用は可）。\n`;
+
+        // pixiv 自宣：誰が今回告知するかは先に代码で抽選し、その結果だけを伝える
+        const promoPicks = this._pickPromoWorks();
 
         const systemPrompt = `あなたはアニメ・メディア作品のX（Twitter）「おすすめ」タイムラインをシミュレーションしています。
-ランダムなファンや業界関係者からのツイートを生成してください — 公式スタッフアカウントではありません。
+ファンや業界関係者のツイートを生成してください — 公式スタッフアカウントではありません。
 ${noContextRule}${phaseRule}
-混ぜるべきペルソナの種類:
-- ファン (fan): 一般視聴者、普通のハンドルネームのファン（例: @yoru_anime_09, @sakura_zuki）
-- 文手 (doujin_writer): 二次創作の文章を書く同人作家。新刊告知、WIP共有、pixivリンク、執筆進捗、スランプ、校正地獄${doujinEventBit}など（例: @yorukami_fic, @pen_name_yoru）
-- 絵師 (doujin_artist): 二次創作の絵を描く同人作家。ファンアート共有、コマ漫画、ラフ・落書き投稿など（例: @illustr_mimi, @sakura_art_05）
-- CP厨 (cp_fan): 推しカプ特化アカウント。カプ解釈、妄想、尊い瞬間の叫び、カプ名ハッシュタグ、CP考察、組み合わせ議論など（例: @AB推し_forever, @axb_is_canon）
-- 企画主 (organizer): ファンダム企画の主催者。お題企画、ワンドロ（1時間お絵描き）、○○版深夜の創作クラスタ、推しカプ○選、記念日企画など（例: @anime_odai, @fandom_matsuri）
-- イベント告知 (event_promo): 即売会前のサークル参加告知・新刊予告。「○○に参加します！スペースはX-00」「新刊サンプルはこちら→」
-- 戦利品報告 (event_haul): 即売会後の戦利品報告。「今日の戦利品！」「完売してた…」「戦利品が多すぎて鞄が重い」
-- イベントレポ (event_repo): 即売会の参加感想。「会場の雰囲気最高だった」「完売ありがとうございました」
-- ファンアート (fanart_share): 二次創作イラスト共有。「描きました！」「落書きですが」「ラフですが見てください」
-- ドラマCD感想 (radio_drama): ドラマCD・ラジオ・キャラソン感想。「ドラマCD聴いた…やばい」「キャラソンの歌詞がエモい」
-- 業界 (industry): 他作品の声優、イラストレーター、雑誌編集者、たまたま視聴したクリエイター
-- メディア (media): アニメニュースアカウント、ランキングブログ、レビューサイト
+登場するアカウントのタイプ:
+- fan: 一般視聴者
+- doujin_writer: 二次創作の文章を書く同人作家。創作活動の日常や投稿の報告${doujinEventBit}
+- doujin_artist: 二次創作の絵を描く同人作家。描いたものの共有や進捗
+- cp_fan: 推しカプ中心のアカウント。カプへの感情や解釈
+- organizer: ファンダム企画（お題・ワンドロ・タグ企画など）の主催者。参加を呼びかける
+${eventTypeLines}- fanart_share: 二次創作イラストの共有
+- radio_drama: ドラマCD・ラジオ・キャラソンの感想
+- industry: 他作品の声優、イラストレーター、編集者など、たまたま視聴したクリエイター
+- media: アニメニュース、ランキング、レビュー系のアカウント
 
 作品設定（公開済み情報のみ参照し、捏造しないこと）:
 ${worldContext || '（未設定）'}
 ${Utils.PROMPTS.infoAccessRule()}
 ルール:
-- 公開済み情報のみ知っている外部の人物であること
-- 自然なカジュアル日本語で書くこと: 草 / やば / 覇権 / 泣いた / 刺さった / 沼った / 待ってこれ / 尊い / 無理 / しんどい 等
-- ハッシュタグと絵文字を自然に含めること
-- 文手 (doujin_writer) は創作活動の日常を投稿すること（「新刊の表紙できた！」「pixivに短編上げました」「原稿が進まない…」）
-- doujin_writer が「pixivに〜を上げた/投稿した/公開した」と自作小説を告知するツイートで、その作品が上記「pixiv 新作情報」に存在しない場合は、PIXIV_NOVEL_ID は NONE のまま PIXIV_PROMO: yes を付けること。読者がカードをタップした瞬間にアプリ内でその作品を生成して読めるようにするため。その場合ツイート本文には作品のCP・シチュエーション・ネタが具体的に伝わるように書くこと（後で小説本文を生成する種になる）。
-- 絵師 (doujin_artist) はラフ・落書き・進捗イラストを投稿すること（「描きました！」「ラフですが見てください」）
-- CP厨は推しカプへの感情を全力で表現すること（「あのシーンのAB解釈が天才すぎる」「今日もABが尊い」）
-- 企画主は参加型のツイートをすること（「#○○ワンドロ 本日のお題は『再会』です！」「推しカプ5選タグやりませんか」）
 - 未公開のストーリーイベントを捏造しないこと
-- 反応のバリエーション: 盛り上がり、感動、創作報告、CP語り、企画告知、分析的、カジュアル
-- 全タイプが均等に混ざるように — 特にdoujin_writer/doujin_artist/cp_fan/organizerを必ず含めること（上記のフェーズ制限に従うこと）
+- 実際のXのように、アカウントごとに口調・長さ・熱量が違うこと。短いひとこともあれば長めの語りもある。全員が感想を丁寧に述べる必要はない
+- ハッシュタグや絵文字は、付ける人も付けない人もいる
+- 自分の描いた絵を投稿するツイート（doujin_artist / fanart_share）は、実際の絵師がするように、描いたキャラクターの名前をハッシュタグで本文に入れること
+- 全員が同じ話題・同じ場面に集まらないこと
+- doujin_writer が自作小説を pixiv に投稿したと告知するツイートで、その作品が「pixiv 新作情報」で指定されたものでない場合は、PIXIV_NOVEL_ID は NONE のまま PIXIV_PROMO: yes を付けること（読者がカードをタップした時にアプリ内でその作品を生成して読めるようにするため）。その場合は本文に作品のCP・シチュエーションが具体的に伝わるように書くこと
+- タイプの構成は毎回同じにしないこと。創作系（doujin_writer / doujin_artist / cp_fan / organizer）も混ざること（上記のタイプ制限に従う）
 
 ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}${eventGatePrompt}
-${this._buildFanFriendsPrompt()}
-${this._buildDoujinWriterNewWorksPrompt()}
-出力フォーマット（厳守、全フィールド必須）:
+${officialQuoteSection}${this._buildFanFriendsPrompt()}${this._blockedPromptRule()}
+${this._buildDoujinWriterNewWorksPrompt(promoPicks)}
+出力フォーマット（厳守）:
 ---FANTWEET---
 NAME: [アカウント名]
 HANDLE: [@handle]
-TYPE: [fan/industry/media/doujin_writer/doujin_artist/cp_fan/organizer/event_promo/event_haul/event_repo/fanart_share/radio_drama]
+TYPE: [fan/industry/media/doujin_writer/doujin_artist/cp_fan/organizer/event_promo/event_haul/event_repo/fanart_share/radio_drama のいずれか1つ]
 CONTENT: [ツイート本文]
 IMAGE_EMOJI: [画像を表すemoji1つ、画像なしの場合NONE]
 IMAGE_DESC: [画像の簡潔な説明10字以内、画像なしの場合NONE]
 IMAGE_TYPE: [photo/art/screenshot/NONE]
 QUOTE_AUTHOR: [引用元の発信者名、引用ツイートでない場合NONE]
-QUOTE_HANDLE: [引用元の@handle、NONEの場合省略可]
-QUOTE_CONTENT: [引用元ツイートの内容1-2行、NONEの場合省略可]
-PIXIV_NOVEL_ID: [上記「pixiv 新作情報」の pixiv ID をそのまま記入、NPC 自宣推用、自宣でない場合 NONE]
-PIXIV_PROMO: [このツイートが「自分の新作pixiv小説を投稿/告知」する自宣ツイートで、かつ PIXIV_NOVEL_ID が NONE（上記「pixiv 新作情報」に該当作品が無い）の場合のみ yes。それ以外（単なるpixivへの言及・感想・他人の作品の話題、または告知でない場合）は NONE]
+QUOTE_HANDLE: [引用元の@handle、引用ツイートでない場合NONE]
+QUOTE_CONTENT: [引用元ツイートの内容1-2行、引用ツイートでない場合NONE]
+PIXIV_NOVEL_ID: [「pixiv 新作情報」で指定された告知ツイートのみ、その pixiv ID をそのまま記入。それ以外は NONE]
+PIXIV_PROMO: [このツイートが「自分の新作pixiv小説を投稿/告知」する自宣ツイートで、かつ PIXIV_NOVEL_ID が NONE の場合のみ yes。それ以外（単なるpixivへの言及・感想・他人の作品の話題、または告知でない場合）は NONE]
 TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 REPLY_1: [名前]|[@handle]|[fan/industry/media/doujin_writer/doujin_artist/cp_fan]|[日本語のリプライ]
 REPLY_1_TL: [REPLY_1 本文の中国語（簡体字）翻訳、1行]
@@ -1287,62 +1313,75 @@ REPLY_2: [名前]|[@handle]|[fan/industry/media/doujin_writer/doujin_artist/cp_f
 REPLY_2_TL: [REPLY_2 本文の中国語（簡体字）翻訳、1行]
 （リプライは必ず REPLY_n 行の直後に REPLY_n_TL 行を付けること。REPLY_n 行そのものは日本語のみ）
 
-6〜8ツイート（うち1件はスレッド）、各2-3リプライを生成すること。doujin_writer、doujin_artist、cp_fan、organizerのタイプを合計3件以上含めること（フェーズ制限で禁止されていない場合）。fanart_share等の創作系タイプも適度に混ぜること。
-- ツイートの30〜40%に画像を添付すること（doujin_artist/fanart_shareタイプには必ず画像をつけること）
-- 8ツイートのうち1-2件を引用ツイート（QUOTE_*フィールド使用）として生成すること
-- 1件はスレッド形式（---FANTHREAD---）で生成すること。考察・レビュー・イベントレポなど長文向きの内容に使う:
+6〜8ツイートを生成すること。
+- リプライは各ツイート0〜3件。ツイートによって数が違ってよい（リプライが無いツイートは REPLY 行を書かない）
+- 画像は一部のツイートだけに付ける。絵を投稿するツイート（doujin_artist / fanart_share）には付ける
+- 引用ツイート（QUOTE_*）・スレッド・投票は、内容に合う時だけ使う。毎回すべてを入れる必要はなく、使う場合も各1件まで
+- スレッドは長文向きの内容に使い、次のフォーマットで書く:
 ---FANTHREAD---
 NAME: [アカウント名]
 HANDLE: [@handle]
-TYPE: [fan/doujin_writer/doujin_artist/cp_fan等]
-PIXIV_PROMO: [このスレッドが「自分の新作pixiv小説を投稿/告知」する自宣スレッドで、かつ該当作品が上記「pixiv 新作情報」に無い場合のみ yes。それ以外は NONE]
+TYPE: [FANTWEET と同じタイプのいずれか1つ]
+PIXIV_NOVEL_ID: [FANTWEET と同じ]
+PIXIV_PROMO: [FANTWEET と同じ]
 THREAD_1: [1/n ツイート本文]
 THREAD_2: [2/n ツイート本文]
 THREAD_3: [3/n ツイート本文]
-TRANSLATION: [全体の中国語翻訳1-2行]
-- 1件は投票ツイートにすること。FANTWEETフォーマットでCONTENTの後にPOLL行を追加:
+TRANSLATION: [全体の中国語（簡体字）翻訳、1行]
+- 投票は FANTWEET フォーマットで CONTENT の後に POLL 行を追加する:
 POLL: [選択肢1]|[票数]||[選択肢2]|[票数]||[選択肢3]|[票数]||[選択肢4]|[票数]
 （票数は100〜5000のリアルな数字。選択肢は2-4個）`;
 
         const messages = [{ role: 'user', content: '最新情報をもとに、ファンや業界関係者のリアルなツイートを生成してください。' }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
-        const parsed = this._parseFanTweets(raw);
+        // ブロック済みアカウントは落とす（v2.290：时间线账号也可拉黑）
+        const parsed = this._parseFanTweets(raw).filter(p => !this._isExcluded({ handle: p.handle, author: p.name }));
+        // 埋め込みリプライに紛れたブロック済みアカウントも落とす
+        parsed.forEach(p => { p.replies = (p.replies || []).filter(r => !this._isExcluded({ handle: r.handle, author: r.author })); });
 
         if (parsed.length === 0) return;
 
-        // fan friend のhandle一致性を保証
+        // fan friend のhandle一致性を保証（@ の有無・大小文字の揺れは同一視）
         const friends = t.fanFriends || [];
+        const _normH = h => String(h || '').replace(/^@/, '').toLowerCase();
         parsed.forEach(tw => {
-            const friend = friends.find(f => f.handle === tw.handle);
-            if (friend) { tw.name = friend.name; }
+            const friend = friends.find(f => _normH(f.handle) === _normH(tw.handle));
+            if (friend) { tw.name = friend.name; tw.handle = friend.handle; }
         });
 
-        // v2.123.0 链路A：对文手推代码确定性反查作者近期未宣传新作 → 挂 pixivNovelId（不靠 LLM 填，学微博 linkedLofterArticleId）
-        const _promotedWriters = new Set();   // 节制④：同一作者本次刷新最多挂一篇（防长帖/同人多条重复挂卡）
-        // v2.128.0 修复链路A重复自宣链路B小说：已被任意推文链接过的小说 id（含链路B点击回填、A 历次自宣）→ A 永不二次宣传。
-        // 用「出生即定」的判据（fromTweetId / 已链接 id）替代仅靠运行时设 promotedOnTwitter（并行 generator + 快速连刷下时序不可靠）。
-        const _linkedNovelIds = new Set((t.npcTweets || []).map(x => x.pixivNovelId).filter(Boolean));
+        // 公式・関係者を引用元にした引用は、実在するツイートだけ通す（一覧の本文に差し替え。該当が無ければ引用を外す）
         parsed.forEach(tw => {
-            if (tw.type !== 'doujin_writer') { tw.pixivNovelId = null; return; }   // v2.140.0(B)：pixiv 小说卡只允许出现在文手自宣推，清掉 LLM 给其它类型误填的 ID
-            tw.pixivNovelId = null;                                     // v2.140.0(B)：文手推的卡也完全由下方代码反查决定，先清 LLM 填值（防 LLM 重复指认已宣传作品 → 重复卡）
-            if (tw.threadIndex != null && tw.threadIndex > 0) return;   // 节制⑤：长帖只有首条(i===0)带 pixiv 卡，与解析期约束一致
-            const writer = friends.find(f => f.type === 'doujin_writer' && (f.handle === tw.handle || f.pixivHandle === tw.handle));
-            if (!writer) return;
-            if (_promotedWriters.has(writer.id)) return;                 // 节制④：同作者本刷已挂过、不再挂第二篇
-            const promote = writer.promoteStyle || 'occasional';
-            const chance = promote === 'active' ? 1.0 : (promote === 'shy' ? 0.05 : 0.3);
-            if (Math.random() > chance) return;                          // 节制②：promoteStyle 个性闸（保留作者性格、代码可靠执行非 LLM 掷骰）
-            const novels = (AppState.data.pixivData && AppState.data.pixivData.novels) || [];
-            const recent = novels
-                .filter(n => n.author_npc_id === writer.id && !n.fromTweetId && !n.promotedOnTwitter && !_linkedNovelIds.has(n.id) && n.createdAt && (Date.now() - n.createdAt) < 3 * 86400000)
-                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];   // 取最新一篇
-            if (!recent) return;                                         // 节制③：必须真有近期未宣传新作（链路B 出身 fromTweetId 的不算、已被任意推文链接过的不算）
-            tw.pixivNovelId = recent.id;                                 // 代码确定性挂、覆盖 LLM 填值
-            tw.pixivPromo = false;                                       // 有真作品、不走链路B 懒生成
-            recent.promotedOnTwitter = true;                            // 已宣传标记（快路径；真正的去重靠 fromTweetId + _linkedNovelIds）
-            _linkedNovelIds.add(recent.id);                            // v2.128.0 本刷内立即登记、防同批次/后续刷新重复挂同一篇
-            _promotedWriters.add(writer.id);
+            const q = tw.quotedTweet;
+            if (!q) return;
+            const qn = _npcsAll.find(n => _normH(this._getNpcHandle(n)) === _normH(q.authorHandle) || (n.name && n.name === q.authorName));
+            if (!qn) return;
+            const real = officialRecent.find(o => _normH(o.handle) === _normH(this._getNpcHandle(qn)));
+            if (real) { q.authorName = real.name; q.authorHandle = real.handle; q.content = real.content.replace(/\n/g, ' ').slice(0, 140); }
+            else tw.quotedTweet = null;
         });
+
+        // pixiv 自宣カード（v2.293.0）：告知する文手と作品は生成前に抽選済み（promoPicks）。
+        // 模型が告知ツイートに記入した ID が抽選結果と一致すればそのツイートに挂ける；
+        // 記入漏れの場合のみ、その文手の最初の doujin_writer ツイートに挂ける。抽選に無い ID は全部捨てる（重複カード防止）。
+        const _pickByWriter = new Map(promoPicks.map(p => [p.writer.id, p]));
+        const _attachedWriters = new Set();
+        const _writerOf = tw => friends.find(f => f.type === 'doujin_writer' && (_normH(f.handle) === _normH(tw.handle) || (f.pixivHandle && _normH(f.pixivHandle) === _normH(tw.handle))));
+        const _claimed = new Map();
+        parsed.forEach(tw => { _claimed.set(tw, tw.pixivNovelId); tw.pixivNovelId = null; });
+        const _tryAttach = requireClaim => parsed.forEach(tw => {
+            if (tw.type !== 'doujin_writer') return;
+            if (tw.threadIndex != null && tw.threadIndex > 0) return;   // 长帖只有首条带卡
+            const writer = _writerOf(tw);
+            const pick = writer && _pickByWriter.get(writer.id);
+            if (!pick || _attachedWriters.has(writer.id)) return;
+            if (requireClaim && String(_claimed.get(tw) || '') !== String(pick.novel.id)) return;
+            tw.pixivNovelId = pick.novel.id;
+            tw.pixivPromo = false;                    // 有真作品、不走懒生成
+            pick.novel.promotedOnTwitter = true;
+            _attachedWriters.add(writer.id);
+        });
+        _tryAttach(true);
+        _tryAttach(false);
         // promotedOnTwitter 的持久化由本函数尾部 Utils.saveData()（push loop 后必跑）统一落盘，避免一次刷新重复全量写
 
         const now = Date.now();
@@ -1397,14 +1436,29 @@ POLL: [選択肢1]|[票数]||[選択肢2]|[票数]||[選択肢3]|[票数]||[選�
         const eventChance = phase === 'early' ? 0.1 : phase === 'mid' ? 0.25 : 0.3;
         if (!annivForce && Math.random() > eventChance) return;
 
-        const noContextRule = !worldContext.trim() ? '\n⚠️ 作品設定が未入力です。キャラクター名・CP名を含む企画は生成しないこと。一般的な創作企画（ワンドロお題、深夜の創作クラスタ等）にとどめること。\n' : '';
+        const _noCtx = !worldContext.trim();
+        const noContextRule = _noCtx ? `\n⚠️ 作品設定が未入力です。キャラクター名・CP名を含む企画は生成しないこと${annivForce ? '（下記「本日の記念日」の名前だけは例外としてそのまま使う）' : ''}。一般的な創作企画にとどめること。\n` : '';
         // 展会系企划（新刊サンプル公開祭り / 即売会サークル告知祭り）は即売会闸门で制御（剧情集数ではない）
         const eventGate = (typeof Melonbooks !== 'undefined' && Melonbooks.getEventTopicGate)
             ? Melonbooks.getEventTopicGate()
             : { open: false, stage: null, events: [], topics: [] };
-        const eventGateRule = eventGate.open
-            ? `\n【同人即売会の状況】現在「${eventGate.stage === 'open' ? '開催中' : eventGate.stage === 'preopen' ? '開催間近' : '終了直後'}」の同人即売会あり。即売会系の企画（新刊サンプル公開祭り、即売会サークル告知祭り）も選択可。`
-            : '\n⚠️ 現在、開催中・開催間近の同人即売会は無い。即売会系の企画（新刊サンプル公開祭り、即売会サークル告知祭り）は選択禁止。ワンドロ・お題配布・深夜の創作クラスタ・記念日企画などの非即売会企画のみ生成すること。\n';
+        const eventKikakuOk = eventGate.open && eventGate.stage !== 'closed';
+        const eventGateRule = eventKikakuOk
+            ? `\n【同人即売会の状況】現在「${eventGate.stage === 'open' ? '開催中' : '開催間近'}」の同人即売会あり。即売会系の企画も選択可。`
+            : (eventGate.open
+                ? '\n【同人即売会の状況】同人即売会が終了した直後。これから開催されるかのような即売会企画は生成しないこと。\n'
+                : '\n⚠️ 現在、開催中・開催間近の同人即売会は無い。即売会に関する企画は生成しないこと。\n');
+        // 選べる企画は代码で絞る（段階・即売会・設定の有無で使えないものは載せない）
+        const kikakuMenu = [];
+        if (!_noCtx && phase !== 'early') kikakuMenu.push('- 推しカプ○選：好きなシーンやモーメントを挙げる');
+        kikakuMenu.push('- ○○版深夜の創作クラスタ：深夜にゆるく語り合う');
+        if (!_noCtx || annivForce) kikakuMenu.push('- 記念日企画：キャラの誕生日や作品の記念日を祝う');
+        kikakuMenu.push('- お題配布：SS・イラストのお題を配る');
+        if (eventKikakuOk) {
+            kikakuMenu.push('- 新刊サンプル公開祭り：同人誌のサンプルを投稿する');
+            kikakuMenu.push('- 即売会サークル告知祭り：参加告知をみんなで投稿する');
+        }
+        if (!_noCtx && phase === 'late') kikakuMenu.push('- ドラマCD感想会：ドラマCDの感想を語り合う');
 
         // 生贺相位选题：day 首刷=强制記念日企画（事件名来自用户日历=用户数据，最優先指示
         // 覆盖 noContextRule 的「不含角色名」限制——名字是给定的、非 LLM 捏造）；
@@ -1423,14 +1477,8 @@ POLL: [選択肢1]|[票数]||[選択肢2]|[票数]||[選択肢3]|[票数]||[選�
 日本の二次創作コミュニティでよくある「タグ企画」を1つ選び、それに参加する複数のファンのツイートを生成してください。
 ${noContextRule}${eventGateRule}${annivRule}
 
-企画の例（1つ選択）:
-- 推しカプ○選：好きなシーンやモーメントをリストアップ
-- ○○版深夜の創作クラスタ：深夜にゆるく語り合う
-- 記念日企画：キャラの誕生日や作品の記念日を祝う
-- お題配布：「#○○お題」でSS・イラストネタを配る
-- 新刊サンプル公開祭り：同人誌のサンプルを投稿するイベント
-- 即売会サークル告知祭り：「○○に参加します！」をみんなで投稿
-- ドラマCD感想会：新作ドラマCDの感想を語り合う
+企画の種類（1つ選択）:
+${kikakuMenu.join('\n')}
 
 作品設定（公開済み情報のみ参照し、捏造しないこと）:
 ${worldContext || '（未設定）'}
@@ -1439,10 +1487,10 @@ ${Utils.PROMPTS.infoAccessRule()}
 - 1つの企画テーマに統一されたハッシュタグを使うこと
 - 主催者の告知ツイート1件 + 参加者のツイート2-3件を生成
 - 自然なカジュアル日本語で書くこと
-- 同人創作の雰囲気を大切に: WIP報告、感想、参加表明、成果物の説明など
+- 参加者はそれぞれ違う形で参加すること（全員が同じ型のツイートにならない）
 - 未公開のストーリーイベントを捏造しないこと
 - 参加者の反応は温かくポジティブなものにすること
-
+${this._blockedPromptRule()}
 出力フォーマット（厳守）:
 ---FANTWEET---
 NAME: [アカウント名]
@@ -1456,7 +1504,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         try {
             const messages = [{ role: 'user', content: '同人イベント・タグ企画のツイートを生成してください。' }];
             const raw = await Utils.callChatAPI(messages, systemPrompt);
-            const parsed = this._parseFanTweets(raw);
+            const parsed = this._parseFanTweets(raw).filter(p => !this._isExcluded({ handle: p.handle, author: p.name }));
 
             if (parsed.length === 0) return;
 
@@ -1494,22 +1542,26 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
     // ===== 解析路人推文格式 =====
     _parseFanTweets(text) {
+        const FAN_VALID_TYPES = ['fan', 'industry', 'media', 'doujin_writer', 'doujin_artist', 'cp_fan', 'organizer', 'event_promo', 'event_haul', 'event_repo', 'fanart_share', 'radio_drama'];
+        // 「なし」の書き方の揺れ（NONE / none / なし / 無し、後ろに注記が付く場合も）
+        const isNone = v => !v || /^(none|なし|無し)/i.test(v);
         // スレッドブロックを先に抽出してFANTWEETに変換
         const threadRe = /---\s*FANTHREAD\s*---\s*\n([\s\S]*?)(?=---\s*FAN(?:TWEET|THREAD)\s*---|$)/gi;
         let threadMatch;
         const threadTweets = [];
         while ((threadMatch = threadRe.exec(text)) !== null) {
             const tb = threadMatch[1].trim();
-            const tName = (tb.match(/^NAME:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const tHandle = (tb.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const tType = (tb.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
-            const tTl = (tb.match(/^TRANSLATION:\s*(.+)$/m) || [])[1]?.trim() || null;
-            const tPromoRaw = (tb.match(/^PIXIV_PROMO:\s*(.+)$/m) || [])[1]?.trim();
+            const tName = (tb.match(/^NAME:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const tHandle = (tb.match(/^HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const tTypeRaw = (tb.match(/^TYPE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const tType = FAN_VALID_TYPES.includes(tTypeRaw) ? tTypeRaw : 'fan';
+            const tTl = (tb.match(/^TRANSLATION:[ \t]*(.+)$/m) || [])[1]?.trim() || null;
+            const tPromoRaw = (tb.match(/^PIXIV_PROMO:[ \t]*(.+)$/m) || [])[1]?.trim();
             const tPixivPromo = !!(tPromoRaw && /^yes\b/i.test(tPromoRaw));
-            let tPixivNovelId = (tb.match(/^PIXIV_NOVEL_ID:\s*(.+)$/m) || [])[1]?.trim();
-            if (!tPixivNovelId || tPixivNovelId === 'NONE') tPixivNovelId = null;
+            let tPixivNovelId = (tb.match(/^PIXIV_NOVEL_ID:[ \t]*(.+)$/m) || [])[1]?.trim();
+            if (isNone(tPixivNovelId)) tPixivNovelId = null;
             const threadParts = [];
-            const partRe = /^THREAD_(\d+):\s*(.+)$/gm;
+            const partRe = /^THREAD_(\d+):[ \t]*(.+)$/gm;
             let pm;
             while ((pm = partRe.exec(tb)) !== null) threadParts.push(pm[2].trim());
             if (threadParts.length >= 2) {
@@ -1526,40 +1578,40 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         const blocks = textNoThreads.split(/---\s*FANTWEET\s*---/i).map(s => s.trim()).filter(Boolean);
         const now = Date.now();
         const singleTweets = blocks.map(block => {
-            const name = (block.match(/^NAME:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const handle = (block.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const rawType = (block.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
-            const validTypes = ['fan', 'industry', 'media', 'doujin_writer', 'doujin_artist', 'cp_fan', 'organizer', 'event_promo', 'event_haul', 'event_repo', 'fanart_share', 'radio_drama'];
+            const name = (block.match(/^NAME:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const handle = (block.match(/^HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const rawType = (block.match(/^TYPE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const validTypes = FAN_VALID_TYPES;
             const type = validTypes.includes(rawType) ? rawType : 'fan';
             // Content: stop before 任何结构化字段（v2.125.0：补全 POLL/PIXIV_*/IMAGE_DESC 等边界，
             // 否则 LLM 把 POLL 行紧跟 CONTENT 后时会被吞进正文当文字显示——作者真机发现的投票推 bug）
             const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nIMAGE_DESC:|\nIMAGE_TYPE:|\nQUOTE_AUTHOR:|\nQUOTE_HANDLE:|\nQUOTE_CONTENT:|\nPIXIV_NOVEL_ID:|\nPIXIV_PROMO:|\nPIXIV_LINK:|\nPRIVATTER:|\nPOIPIKU:|\nGATED_TITLE:|\nODAI:|\nR18:|\nPASS:|\nPASS_HINT:|\nPOIP_CAT:|\nPOLL:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
             // 画像（オプション）
-            const imgEmoji = (block.match(/^IMAGE_EMOJI:\s*(.+)$/m) || [])[1]?.trim();
-            const imgDesc = (block.match(/^IMAGE_DESC:\s*(.+)$/m) || [])[1]?.trim();
-            const imgType = (block.match(/^IMAGE_TYPE:\s*(.+)$/m) || [])[1]?.trim();
-            const image = (imgEmoji && imgEmoji !== 'NONE') ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '' } : null;
+            const imgEmoji = (block.match(/^IMAGE_EMOJI:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const imgDesc = (block.match(/^IMAGE_DESC:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const imgType = (block.match(/^IMAGE_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const image = (!isNone(imgEmoji)) ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '' } : null;
             // 引用ツイート（オプション）
-            const qtAuthor = (block.match(/^QUOTE_AUTHOR:\s*(.+)$/m) || [])[1]?.trim();
-            const qtHandle = (block.match(/^QUOTE_HANDLE:\s*(.+)$/m) || [])[1]?.trim();
-            const qtContent = (block.match(/^QUOTE_CONTENT:\s*(.+)$/m) || [])[1]?.trim();
-            const quotedTweet = (qtAuthor && qtAuthor !== 'NONE') ? { authorName: qtAuthor, authorHandle: qtHandle || '@user', content: qtContent || '', avatarColor: '#888' } : null;
+            const qtAuthor = (block.match(/^QUOTE_AUTHOR:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const qtHandle = (block.match(/^QUOTE_HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const qtContent = (block.match(/^QUOTE_CONTENT:[ \t]*(.+)$/m) || [])[1]?.trim();
+            const quotedTweet = (!isNone(qtAuthor)) ? { authorName: qtAuthor, authorHandle: qtHandle || '@user', content: qtContent || '', avatarColor: '#888' } : null;
             // v2.121.0 PIXIV_NOVEL_ID（NPC 自宣推用、app 内 pixiv 小说 id、optional）
             // LLM は内部 novel id をそのまま返す。旧フォーマット(PIXIV_LINK の外部 URL)も後方互換で id を抽出
-            let pixivNovelId = (block.match(/^PIXIV_NOVEL_ID:\s*(.+)$/m) || [])[1]?.trim();
-            if (!pixivNovelId || pixivNovelId === 'NONE') {
-                const legacyLink = (block.match(/^PIXIV_LINK:\s*(.+)$/m) || [])[1]?.trim();
+            let pixivNovelId = (block.match(/^PIXIV_NOVEL_ID:[ \t]*(.+)$/m) || [])[1]?.trim();
+            if (isNone(pixivNovelId)) {
+                const legacyLink = (block.match(/^PIXIV_LINK:[ \t]*(.+)$/m) || [])[1]?.trim();
                 const m = (legacyLink && legacyLink !== 'NONE') ? legacyLink.match(/[?&]id=([^&\s]+)/) : null;
                 pixivNovelId = m ? m[1] : null;
             }
             // v2.122.0 PIXIV_PROMO（自宣推だが小説未生成 → 懒生成カード表示用）
-            const pixivPromoRaw = (block.match(/^PIXIV_PROMO:\s*(.+)$/m) || [])[1]?.trim();
+            const pixivPromoRaw = (block.match(/^PIXIV_PROMO:[ \t]*(.+)$/m) || [])[1]?.trim();
             const pixivPromo = !!(pixivPromoRaw && /^yes\b/i.test(pixivPromoRaw));
             // v2.129.0 ワンドロ privatter/poipiku 外链揭示卡解析 → 抽到 wandoro.js（公开版 omit 文件即无 R-18 脚手架）
             const gated = (typeof Wandoro !== 'undefined' && Wandoro.parseGated) ? Wandoro.parseGated(block) : null;
             // 投票（オプション）
-            const pollRaw = (block.match(/^POLL:\s*(.+)$/m) || [])[1]?.trim();
+            const pollRaw = (block.match(/^POLL:[ \t]*(.+)$/m) || [])[1]?.trim();
             let poll = null;
             if (pollRaw) {
                 const opts = pollRaw.split('||').map(p => { const [text, votes] = p.split('|').map(s => s.trim()); return { text: text || '', votes: parseInt(votes) || 0 }; }).filter(o => o.text);
@@ -1570,7 +1622,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
             const translation = tlMatch ? tlMatch[1].trim() : null;
             // REPLY_n
             const replies = [];
-            const replyRe = /^REPLY_(\d+):\s*(.+)$/mg;
+            const replyRe = /^REPLY_(\d+):[ \t]*(.+)$/mg;
             let rm;
             while ((rm = replyRe.exec(block)) !== null) {
                 const parts = rm[2].split('|');

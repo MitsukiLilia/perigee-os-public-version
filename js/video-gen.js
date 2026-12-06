@@ -309,8 +309,31 @@ const VideoGen = {
         return task;
     },
 
+    // MiniMax H3 官方格式的分镜（v2.303.0）：'ref' = 参考格式（subject_definitions 开头的六段），
+    // 'text' = 纯文字格式（integrated_multimodal_description 开头的三段），其余 = null（Seedance 中文分镜、手写自由文本）。
+    // 手写的 H3 格式也按开头字段名认
+    h3Kind(text) {
+        const head = String(text || '').trimStart();
+        if (/^subject_definitions\s*:/.test(head)) return 'ref';
+        if (/^integrated_multimodal_description\s*:/.test(head)) return 'text';
+        return null;
+    },
+
+    // 列表卡片・占位标题用的一小段文字：Seedance 分镜取正文开头；H3 格式开头是字段名和标签定义，
+    // 改取第一个镜头的描述（去掉 [Shot 1] 和参考标签）
+    promptSnippet(prompt, len) {
+        const body = this.promptBody(prompt);
+        if (!this.h3Kind(body)) return body.slice(0, len);
+        // 从镜头正文字段里找 [Shot 1]（retention_analysis 里也会出现 [Shot 1] 字样）
+        const d = body.search(/^(detailed_description|integrated_multimodal_description)\s*:/m);
+        const i = body.indexOf('[Shot 1]', d >= 0 ? d : 0);
+        const from = i >= 0 ? body.slice(i + 8) : body.replace(/^[a-z_]+\s*:\s*/, '');
+        return from.replace(/<(Subject|Picture|Audio|Video) \d+>/g, '').replace(/\s+/g, ' ').trim().slice(0, len);
+    },
+
     // 投稿时脚本外面包了一层【素材指代】…【负向控制】骨架（niconico._pvWrapPromptForSubmit），task.prompt 存的是
     // 包好之后的全文（重试要原样重发）。占位卡标题/包装失败时的兜底标题·说明要的是脚本正文，不是骨架的第一行
+    // H3 格式的分镜投稿时不包骨架，这里原样返回
     promptBody(prompt) {
         const lines = String(prompt || '').split('\n');
         let start = 0;
@@ -376,7 +399,20 @@ const VideoGen = {
     async _generatePackaging(task) {
         try {
             const autoCreate = task.tweetAccountId === 'AUTO_CREATE';
-            const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+            // 世界観は雑誌・Melonbooks と同じ中立口径（掲示板の規則や NPC への議論指示を含まない）
+            const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext({ audience: 'magazine' }) : (AppState.data.broadcast.worldSetting || '');
+            // 映像の中身は【素材指代】【负向控制】の外枠を外した台本本文だけを渡す
+            const script = this.promptBody(task.prompt);
+            const lyricText = (Array.isArray(task.lyricCues) ? task.lyricCues : []).map(c => c && c.text).filter(Boolean).join('\n');
+            // 投稿先チャンネル（公式か個人か）と、告知する公式アカウント（ツイートする時だけ）
+            const ch = (typeof Niconico !== 'undefined' && Niconico._getChannel) ? Niconico._getChannel(task.channelId) : null;
+            const channelLine = ch ? `${ch.name}（${ch.official ? '公式チャンネル' : '個人の投稿者'}）` : '公式チャンネル';
+            const wantTweet = !!task.tweetAccountId;
+            let tweetAccountLine = '';
+            if (wantTweet && !autoCreate) {
+                const np = ((AppState.data.broadcast && AppState.data.broadcast.officialNpcs) || []).find(x => x.id === task.tweetAccountId);
+                if (np) tweetAccountLine = `${np.name || np.role || ''}${np.handle ? ` @${np.handle}` : ''}`;
+            }
 
             const systemPrompt = `あなたはニコニコ動画のPV投稿情報とSNS告知文をシミュレートするAIです。
 以下のPV映像の内容と作品世界に基づいて、投稿情報一式を生成してください。
@@ -384,41 +420,44 @@ const VideoGen = {
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントなど具体的な作品情報を捏造しないこと。一般的なアニメ関連コンテンツとして生成すること）'}
 ${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3) : ''}
+${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3, { excludeSource: 'niconico' }) : ''}
 
-## PV映像の内容（映像生成に使ったプロンプト原文）
-${task.prompt}
+## 投稿チャンネル
+${channelLine}
+${wantTweet ? `\n## 告知する公式アカウント\n${autoCreate ? '（新しく作る公式アカウント。ハンドル名と表示名も考えること）' : (tweetAccountLine || '作品の公式アカウント')}\n` : ''}
+## PV映像の内容（映像生成AIに渡した台本）
+${script}
+${task.duration ? `\n長さ: 約${task.duration}秒\n` : ''}${lyricText ? `\nPVで流れる歌詞:\n${lyricText}\n` : ''}
+台本のカット番号・秒数・カメラワーク・画風の指定などは映像を作るための指示であり、視聴者には見えない。タイトル・説明文・弾幕・コメント${wantTweet ? '・ツイート' : ''}は、完成したPVを見た側の言葉で書くこと。
 
 ## 出力形式（厳守）
 以下のフォーマットのみを出力すること。
 
 TITLE: 動画タイトル
 TITLE_TL: TITLEの中国語（簡体字）翻訳
-DESCRIPTION: 動画説明文（50〜100字）
+DESCRIPTION: 動画説明文
 DESC_TL: DESCRIPTIONの中国語（簡体字）翻訳
-TAGS: タグ1,タグ2,タグ3,タグ4
-VIEWS: 再生数（数値）
-COMMENTS_COUNT: コメント数（数値）
-MYLISTS: マイリスト数（数値）
+TAGS: タグを半角カンマ区切りで3〜6個
+VIEWS: 再生数（カンマなしの半角整数）
+COMMENTS_COUNT: コメント数（カンマなしの半角整数）
+MYLISTS: マイリスト数（カンマなしの半角整数）
 DANMAKU_1: 弾幕コメント1
 DANMAKU_2: 弾幕コメント2
 DANMAKU_3: 弾幕コメント3
 DANMAKU_4: 弾幕コメント4
 DANMAKU_5: 弾幕コメント5
-COMMENT_1: 通常コメント1（投稿者名:コメント内容）
-COMMENT_2: 通常コメント2（投稿者名:コメント内容）
-COMMENT_3: 通常コメント3（投稿者名:コメント内容）
-TWEET_TEXT: 公式アカウントがこのPV公開を告知するツイート文面（日本語、ハッシュタグを1〜2個含める）
-${autoCreate ? 'OFFICIAL_HANDLE: 告知する公式アカウントのハンドル名（英数字、@なし）\nOFFICIAL_NAME: 同アカウントの表示名' : ''}
+COMMENT_1: 通常コメント1（視聴者名:コメント内容）
+COMMENT_2: 通常コメント2（視聴者名:コメント内容）
+COMMENT_3: 通常コメント3（視聴者名:コメント内容）
+${wantTweet ? 'TWEET_TEXT: 公式アカウントがこのPV公開を告知するツイート文面（日本語、ハッシュタグを1〜2個含める）\n' : ''}${autoCreate ? 'OFFICIAL_HANDLE: 告知する公式アカウントのハンドル名（英数字、@なし）\nOFFICIAL_NAME: 同アカウントの表示名' : ''}
 
 ## ルール
-- タイトルはニコニコ動画らしい装飾を意識すること
-- 弾幕コメントはニコニコ動画特有の短い合いの手のノリで
-- 再生数は100〜500000の範囲でリアルに
-- コメント数は再生数の1〜5%程度
-- マイリスト数はコメント数の10〜50%程度
-- 作品世界のキャラ名・設定を積極的に反映すること
-- 🚫 設定にないストーリーを捏造するな`;
+- タイトルと説明文は投稿チャンネルに合った書き方にすること（公式チャンネルなら公式の告知として、個人の投稿者ならその人の投稿として）
+- 弾幕コメントは、このPVを見ながら画面に流す短い反応。PVの中身に対する反応にすること
+- 通常コメントは、感想・ツッコミ・補足など、弾幕より少し長い文章。視聴者名は視聴者のハンドルネーム
+- 再生数は100〜500000の範囲で、コメント数・マイリスト数とともに投稿チャンネルの規模に見合った数字にすること
+- 作品世界のキャラ名・設定は、このPVの内容に関係する範囲で反映すること
+${wantTweet ? '- ツイートは公式アカウントの告知の文体で書き、架空のURLは書かないこと\n' : ''}- 🚫 設定にないストーリーを捏造するな`;
 
             const messages = [{ role: 'user', content: 'PVの投稿情報を生成してください。' }];
             const raw = await Utils.callChatAPI(messages, systemPrompt);
@@ -440,23 +479,26 @@ ${autoCreate ? 'OFFICIAL_HANDLE: 告知する公式アカウントのハンド�
 
     // 纯函数：LLM 原文 → packaging 对象。挂在 VideoGen 上但不碰 DOM/AppState。
     parsePackaging(raw) {
-        const get = (key) => {
-            const m = String(raw).match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
-            return m ? m[1].trim() : '';
-        };
+        // フィールド名はこの一覧にあるものだけを区切りとして認める（説明文中の「BGM: 〜」行で切れない）。
+        // 説明文・訳・ツイートは複数行可、空行で終わる（末尾の「以上です」をツイート本文に呑み込まない）
+        const KEYS = ['TITLE', 'TITLE_TL', 'DESCRIPTION', 'DESC_TL', 'TAGS', 'VIEWS', 'COMMENTS_COUNT', 'MYLISTS',
+            'DANMAKU_1', 'DANMAKU_2', 'DANMAKU_3', 'DANMAKU_4', 'DANMAKU_5', 'COMMENT_1', 'COMMENT_2', 'COMMENT_3',
+            'TWEET_TEXT', 'OFFICIAL_HANDLE', 'OFFICIAL_NAME'];
+        const f = Utils.parseKeyedFields(raw, KEYS, ['DESCRIPTION', 'DESC_TL', 'TWEET_TEXT']);
+        const get = (key) => f[key] || '';
         const danmaku = [];
         for (let i = 1; i <= 5; i++) { const d = get(`DANMAKU_${i}`); if (d) danmaku.push(d); }
         const comments = [];
         for (let i = 1; i <= 3; i++) {
             const c = get(`COMMENT_${i}`);
             if (!c) continue;
-            const idx = c.indexOf(':');
-            comments.push(idx > 0 ? { author: c.slice(0, idx).trim(), text: c.slice(idx + 1).trim() } : { author: '匿名', text: c });
+            const sp = Utils.splitAuthorText(c, '匿名');
+            if (sp.text) comments.push(sp);
         }
         return {
             title: get('TITLE'), titleTl: get('TITLE_TL') || null,
             description: get('DESCRIPTION'), descTl: get('DESC_TL') || null,
-            tags: get('TAGS') ? get('TAGS').split(',').map(s => s.trim()).filter(Boolean) : [],
+            tags: Utils.splitTags(get('TAGS')),
             views: get('VIEWS') || '1000', commentCount: get('COMMENTS_COUNT') || '10', mylists: get('MYLISTS') || '50',
             danmaku, comments,
             tweetText: get('TWEET_TEXT') || null,
@@ -603,8 +645,8 @@ ${autoCreate ? 'OFFICIAL_HANDLE: 告知する公式アカウントのハンド�
                 return;
             }
 
-            // 包装未就绪（LLM 慢/失败）→ 占位默认值，标题=提示词前 20 字
-            const pk = task.packaging || { title: this.promptBody(task.prompt).slice(0, 20), description: this.promptBody(task.prompt), tags: [], danmaku: [], comments: [], views: 1000, tweetText: null };
+            // 包装未就绪（LLM 慢/失败）→ 占位默认值，标题=提示词前 20 字；说明只放一句普通的话（旧：整段中文分镜会显示在详情页、也会被追加评论当成说明读进去）
+            const pk = task.packaging || { title: this.promptSnippet(task.prompt, 20), description: 'PVを公開しました。'  /* 仿真页内容固定日文、不跟界面语言 */, tags: [], danmaku: [], comments: [], views: 1000, tweetText: null };
 
             const video = Niconico.addRealVideo(task, pk, videoBlobId);           // Task 8
             if (task.tweetAccountId) {

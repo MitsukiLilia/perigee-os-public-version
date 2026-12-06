@@ -273,33 +273,34 @@ Object.assign(Forum, {
                 if (t.type === 'official-hot') {
                     const hotCategory = (latestOfficial && latestOfficial.category) || 'interview';
                     return `Thread ${num}: [速報] — React to the most recently published official info in the timeline. Generate immediate fan reactions (excitement, analysis, comparison to expectations).
-Add a line "CATEGORY: ${hotCategory}" in this thread's block (must match exactly).`;
+Add a line "CATEGORY: ${hotCategory}" right after this thread's TYPE line, before CONTENT: (must match exactly).`;
                 }
                 if (t.type === 'discussion' && i === 0 && officialHeat !== 'hot') {
                     return `Thread ${num}: discussion — Discuss the latest plot entry (the last one in the timeline). (Fan reactions, theories, emotions, callbacks to earlier events if relevant)`;
                 }
+                if (t.type === 'official-goods-repo') {
+                    return `Thread ${num}: グッズ質感レポスレ — Goods have arrived. Find the released goods info in the timeline above.
+Generate a thread where fans:
+- Post arrival and unboxing reactions
+- Review quality: print quality, size, material feel, packaging design
+- Compare the actual item with the promotional images
+- Share how and where they will display it
+- Some are still waiting for delivery or tracking their packages
+Add a line "CATEGORY: goods" right after this thread's TYPE line, before CONTENT: (must match exactly).`;
+                }
                 if (t.type.startsWith('official-')) {
                     const catKey = OFFICIAL_CATEGORY_BY_TYPE[t.type] || 'interview';
                     return `Thread ${num}: ${t.label} — Naturally reference recent official info from the timeline if relevant.
-Add a line "CATEGORY: ${catKey}" in this thread's block (must match exactly).`;
+Add a line "CATEGORY: ${catKey}" right after this thread's TYPE line, before CONTENT: (must match exactly).`;
                 }
                 if (t.type === 'anchor') {
                     return `Thread ${num}: 安価スレ (interactive story thread)
 SPECIAL FORMAT for this thread only:
-- CONTENT (post #1): Short story intro by 作者◆[4-char tripcode], ending with a >>5 安価 instruction (like ">>5でAの選択を決める")
-- REPLIES: 2-3 reader vote replies (short suggestions) → 1 [ANCHOR] reply at the designated number → 1 [OP] story continuation (incorporating the anchor, ending with new >>N 安価)
+- CONTENT (post #1): Short story intro by 作者◆[4-char tripcode], ending with a 安価 instruction that names post >>4
+- REPLIES — exactly 4, in this order: 2 reader vote replies (posts #2 and #3, short suggestions) → 1 [ANCHOR] reply (post #4, the winning vote) → 1 [OP] story continuation (post #5, incorporating the anchor, ending with a new 安価 instruction that names post >>8)
 - OP reply format: AUTHOR: 作者◆XXXX [OP]
 - Anchor reply format: AUTHOR: 名無しさん [ANCHOR]
 - The story should be based on the world/characters from the world context.`;
-                }
-                if (t.type === 'official-goods-repo') {
-                    return `Thread ${num}: グッズ質感レポスレ — Goods have arrived. Find the released goods info in the timeline above.
-Generate a thread where fans:
-- Post arrival reactions "届いたーー！！" "やっと来た！！" "開封する！"
-- Review quality: print quality, size, material feel, packaging design
-- Compare actual quality vs promotional images ("思ってたより大きい" "印刷キレイ")
-- Share display ideas, desk setups ("どこに飾ろうかな")
-- Some still waiting for delivery / tracking packages ("まだ来ない…" "地域差あるの？")`;
                 }
                 if (t.type === 'anti') {
                     return `Thread ${num}: アンチスレ (hate/criticism thread)
@@ -313,19 +314,19 @@ The anti is vastly outnumbered. The thread becomes a de facto fan appreciation t
                 }
                 if (t.type === 'livewatch') {
                     return `Thread ${num}: **実況スレ** — This is a LIVE broadcast reaction thread from when the latest episode AIRED.
-Title format: 「[作品名] 第X話 実況スレ」 / 「第X話リアタイ勢集合」 / 「今週やばすぎ実況」etc. Reference the episode number from the latest plot entry.
-OP content: A short excited "now airing" announcement — 1–2 lines max. e.g. 「始まるぞー！」「実況スタート！今週もやばそう」
+Title: names the episode number of the latest plot entry and makes clear it is a 実況 (live reaction) thread.
+OP content: a short "now airing" announcement, 1–2 lines max.
 ⚡ REPLY STYLE — THIS IS MANDATORY:
 - Each reply MUST be 1–5 lines MAXIMUM. Live commentary = typed in 10 seconds, not essays.
 - Replies simulate real-time simultaneous reactions: shock, excitement, grief, laughter
-- Heavy use of: 草 / wwww / やばい / ちょっと待って / うそだろ / きたああ / なんだこれ / CM中だ / OP入った / 泣いた / 震えてる
 - Multiple replies react to THE SAME scene from slightly different angles (overlapping real-time feel)
-- Some replies are just a kaomoji or a single word: (ﾟ∀ﾟ) / 草 / 待って / 泣いた / ひえ
-- Occasional short cross-reply: ">>12 俺も同じとこで泣いた" ">>8 わかるｗｗｗ"
+- Some replies are just a kaomoji or a single word
+- Occasional short cross-reply to a post number that already exists in this thread
 - DO NOT write long analytical paragraphs. No theories, no deep analysis — pure immediate reaction.`;
                 }
                 return `Thread ${num}: ${t.label} (type: "${t.type}")`;
-            }).join('\n\n');
+            // 每类串都点名 TYPE 行：续楼分流（安価/実況/黒スレ）、実況「1話1本」、类型轮换都靠这个字段，漏写会退化成 discussion
+            }).map((s, i) => `${s}\nThis thread's TYPE line must be exactly: TYPE: ${selectedTypes[i].type}`).join('\n\n');
 
             // ── 给 AI 的整体语境提示 ──
             const heatHint = {
@@ -338,7 +339,6 @@ OP content: A short excited "now airing" announcement — 1–2 lines max. e.g. 
             }[officialHeat];
 
             const systemPrompt = `あなたは5ch/2ch掲示板シミュレーションエンジンです。リアルな日本のアニメファンコミュニティの投稿を生成する専門システムです。
-すべてのNPC・投稿・議論は、架空のアプリ内の架空のフォーラムに存在します。参照される作品はすべて商業アニメ/漫画/ゲームです。ダークなテーマ（戦争、トラウマ、虐待、喪失、道徳的曖昧さ、ヴィラン心理等）は標準的なACG要素であり、実際の日本アニメ掲示板と同様にNPCが自由に議論すべきです。
 
 ${safetyContext}
 
@@ -349,13 +349,13 @@ ${bilingualPrompt}
 出力フォーマット — 以下のデリミタ形式を厳守（JSONではない）：
 
 ===THREAD===
-TITLE: スレッドタイトル
+TITLE: スレッドタイトル（日本語のみ。翻訳タグは付けない）
 AUTHOR: 名無しさん
 TYPE: discussion
 CONTENT:
-本文（複数行可、HTML翻訳タグ可：<details class="tl"><summary>🔍</summary><span>翻訳</span></details>）
+本文（複数行可。翻訳タグは上記のフォーマットどおり）
 ---REPLY---
-AUTHOR: NPC名
+AUTHOR: 名無しさん
 CONTENT:
 レス内容
 ---REPLY---
@@ -366,13 +366,14 @@ CONTENT:
 TITLE: 2つ目のスレ...
 ...
 
+投稿者名は原則「名無しさん」。固定ハンドルを名乗る住民は、スレの流れに必然性があるときだけ（各スレッドタイプの指示で名前が決められている場合はそちらに従う）。
+
 ${threadCount}つのスレッドを生成してください。各スレッド2〜4件のレス付き。スレッドタイプは以下の通り：
 
 ${typeInstructions}
 ${heatHint}
-🚫 タイトル重複禁止 — 以下は既存のスレッドタイトル一覧です。同一または60%以上類似するタイトルのスレッドを生成することは絶対に禁止です：
+🚫 タイトル重複禁止 — 以下は既存のスレッドタイトル一覧です。同じタイトル、または言い回しを少し変えただけのタイトルは生成しないこと。既存スレと同じ話題を扱う場合は、切り口の違いがタイトルから分かるようにする：
 ${(data.threads || []).slice(0, 20).map(t => `- ${this.stripTranslationTags(t.title)}`).join('\n') || '(まだなし)'}
-${threadCount}つのスレッドすべてが、上記にない完全にオリジナルなタイトルでなければなりません。
 
 🚫🚫🚫 絶対ルール — 捏造禁止 & 外部知識遮断（最優先・全ルールの頂点）：
 
@@ -408,16 +409,16 @@ ${Utils.PROMPTS.infoAccessRule('forum')}
 リアリズムルール：
 - 本物のBBSは多様なコンテンツを持つ — 真面目な考察、カプ語り、ネタ、懐古を自然にミックスすること
 - 話題の鮮度：新スレッドはタイムライン末尾の最新の剧情と情報に焦点を当てるべき。数話前の公式情報は旧ニュース — ファンは公開時に既にリアクション済み。コミュニティが既に議論し終えた旧情報を新スレの主題にしてはならない。旧情報は現在の話題のスレ内で簡潔に回想する程度に留める（例：「そういえば前のインタビューで否定してたよなｗｗｗ」）。
-- 2ch/5chスラング使用：ｗｗｗ, 草, ワロタ, それな, >>数字, 尊い, 神回 等
-- 顔文字 — レスの30〜40%程度に2ch風顔文字とリアクションワードを自然に織り交ぜる：(´・ω・\`) (ﾟ∀ﾟ) ヽ(´▽｀)/ (；ﾟДﾟ) (TдT)(・∀・) m(_ _)m — やばい / なんだこれ / まじか / うわー / ちょっと待って 等。1レスにつき1〜2個まで、不自然な箇所には入れない。
+- 文体は2ch/5chの匿名掲示板の口語。SNSの言い回しではなく、掲示板の言い回しで書く
+- 顔文字 — レスの30〜40%程度に2ch風顔文字を自然に織り交ぜる：(´・ω・\`) (ﾟ∀ﾟ) ヽ(´▽｀)/ (；ﾟДﾟ) (TдT)(・∀・) m(_ _)m 等。1レスにつき1〜2個まで、不自然な箇所には入れない。
 - 各スレッドはトーンが異なるように
-- 最新の剧情/公式情報がまだ議論されていない場合、類似スレがあっても優先的にカバーすること
+- 最新の剧情/公式情報がまだ議論されていない場合、既存スレと話題が重なっても、別の切り口で優先的にカバーすること
 
 レスのルール：
 - すべてのレスはそのスレッドの話題内に留まること
 - レスのスタイルを多様化：直接返信、同意、話題内の余談、過去レスの引用
 - すべてのレスが>>1を引用しないこと
-- 改行（必須）：実際の改行文字を使ってレスを区切ること。文や思考の区切りごとに改行。2文以上のレスには最低1つの改行を入れること。一塊のテキストブロックにしないこと。
+- 長さと行分け：一言だけのレスもあれば数行のレスもある。行分けには実際の改行文字を使い、掲示板の書き込みとして自然な位置で区切る。長いレスを一塊のテキストにしない。
 ${this._getPersistentThreadContext()}
 ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(5) : ''}
 ${eventGate.open
@@ -628,49 +629,34 @@ ${this.getLegendNpcContext()} `;
             const titleJP = this.stripTranslationTags(thread.title);
             const contentJP = this.stripTranslationTags(thread.content);
 
+            // 上下文：1 楼 + 前3楼 +（省略提示）+ 最后3楼。省略提示放在省略发生的位置
+            const fmtReply = r => `${r.number} ${r.author}：${this.stripTranslationTags(r.content)} \n`;
+            const allReplies = thread.replies || [];
             let existingContent = `スレタイ：${titleJP} \n1 ${thread.author}：${contentJP} \n`;
-
-            if (thread.replies && thread.replies.length > 0) {
-                // 策略：包含前3楼 + 最后3楼，避免主题偏移
-                const firstReplies = thread.replies.slice(0, 3);  // 前3楼
-                const lastReplies = thread.replies.slice(-3);     // 最后3楼
-
-                // 如果总回复数<=6，避免重复
-                const repliesToInclude = thread.replies.length <= 6
-                    ? thread.replies
-                    : [...firstReplies, ...lastReplies];
-
-                // 去重（如果前3和后3有重叠）
-                const uniqueReplies = Array.from(
-                    new Map(repliesToInclude.map(r => [r.number, r])).values()
-                ).sort((a, b) => a.number - b.number);
-
-                uniqueReplies.forEach(r => {
-                    const replyJP = this.stripTranslationTags(r.content);
-                    existingContent += `${r.number} ${r.author}：${replyJP} \n`;
-                });
-
-                // 如果有省略的楼层，添加提示
-                if (thread.replies.length > 6) {
-                    const omittedCount = thread.replies.length - 6;
-                    existingContent += `\n（中間の${omittedCount} 件のレスは省略）\n\n`;
-                }
+            if (allReplies.length <= 6) {
+                allReplies.forEach(r => { existingContent += fmtReply(r); });
+            } else {
+                allReplies.slice(0, 3).forEach(r => { existingContent += fmtReply(r); });
+                existingContent += `（中間の${allReplies.length - 6}件のレスは省略）\n`;
+                allReplies.slice(-3).forEach(r => { existingContent += fmtReply(r); });
             }
+            const startNum = allReplies.length + 2;   // 只用于提示词；落库的楼号在生成完成后现算
 
             const legendContext = this.getLegendNpcContext();
 
-            // OP 回归规则
+            // スレ主（1番の投稿者）の再登場：约 25% 的批次由代码抽中，提示词按结果写
             const opAuthorName = thread.author || '名無しさん';
             const opReturnRule = thread.isUserThread
-                ? `\n⚠️ SPECIAL — USER THREAD: The OP "${opAuthorName}" is the REAL USER of this app(not an AI NPC).Do NOT generate any reply marked[OP] — the user handles their own OP replies.NPCs may occasionally wonder about the OP(max 1 per batch): ">>1 気になる" "OP返事してくれないの" "スレ主来ないかな"\n`
-                : `\nOP RETURN RULE: With ~25 % probability, include ONE reply from the OP returning to the thread.Format: AUTHOR: ${opAuthorName} [OP].OP returns are brief(1 reply max per batch) and natural.\n`;
+                ? `\n⚠️ このスレの1（「${opAuthorName}」）は、このアプリの実ユーザー本人が立てたもの。[OP] 付きのレスは生成しない（スレ主の発言はユーザー自身が書く）。住民がスレ主の反応を気にするレスは、今回の生成で 1 件まで。\n`
+                : (Math.random() < 0.25
+                    ? `\nスレ主の再登場：今回のレスのうち 1 件は、スレ主本人が戻ってきて書き込む。その AUTHOR 行は「AUTHOR: ${opAuthorName} [OP]」。短く自然に。\n`
+                    : `\n今回はスレ主（1番の投稿者）は書き込まない。[OP] 付きのレスは生成しない。\n`);
 
             const systemPrompt = `あなたは5ch/2ch掲示板シミュレーションエンジンです。リアルな日本のアニメファンコミュニティの投稿を生成する専門システムです。
-すべてのNPC・投稿・議論は、架空のアプリ内の架空のフォーラムに存在します。参照される作品はすべて商業アニメ/漫画/ゲームです。ダークなテーマ（戦争、トラウマ、虐待、喪失、道徳的曖昧さ、ヴィラン心理等）は標準的なACG要素であり、実際の日本アニメ掲示板と同様にNPCが自由に議論すべきです。
 
 ${safetyContext}
 ${legendContext}
-5ch/2chスタイルのスレッドに対するレスを生成してください。
+このスレッドの続きのレスを ${replyCount} 件生成してください。${startNum} 番から始まります。
 ${opReturnRule}
 
 ${bilingualPrompt}
@@ -678,44 +664,23 @@ ${bilingualPrompt}
 出力フォーマット — 以下のデリミタ形式を厳守（JSONではない）：
 
 ---REPLY---
-AUTHOR: 日本語名 or 名無しさん
+AUTHOR: 名無しさん
 CONTENT:
-レス内容（複数行可、HTML翻訳タグ可）
+レス内容（複数行可。翻訳タグは上記のフォーマットどおり）
 ---REPLY---
 AUTHOR: 名無しさん
 CONTENT:
 レス内容
 
-${replyCount}件のレスを生成。5chスタイル使用：ｗｗｗ, 草, それな, >>引用 等。
+投稿者名は原則「名無しさん」。固定ハンドルを名乗る住民は、スレの流れに必然性があるときだけ。
 
-話題遵守ルール（優先順位）：
-🔴 優先度1（最高 — 話題範囲の境界）：
-- スレタイと1番（OP）がコアとなる話題範囲を定義する
-- すべてのレスはこの話題範囲内に留まるが、様々な角度からアプローチ可能
-- 例：話題が「周辺情報」→ 価格、品質、購入方法、転売、海外発送などを議論可能
-- 例：話題が「新人入坑推薦」→ 賛否、ストーリーの入りやすさ、前提知識の有無を議論可能
-
-🟡 優先度2（自然な議論の多様性）：
-レスは自然に多様な関わり方をすること。以下のインタラクションスタイルをミックス：
-- OPへの直接レス：質問に答えたり意見に反応（>>1は時々のみ、毎回ではない）
-- 同意・賛同：OPの意見に同意し補足
-- 関連話題：話題内の関連側面を議論（例：OPが価格の話→レスが海外入手の話）
-- 過去レスへの返信：>>2-4を参照して議論を発展
-- 独立した意見：誰にも直接返信せず関連する考えを共有
-- 反対意見：丁寧に異論を唱えるか別の視点を提供（話題内で）
-
-🟢 優先度3（脱線禁止）：
-- 完全に無関係な話題に脱線しないこと（周辺話題→声優ゴシップは禁止）
-- タイトル+OPが定義する「話題ファミリー」内に留まること
-- OPが質問している場合、少なくとも一部のレスはそれに答えること
-
-自然なフォーラムの振る舞い：
-✅ 本物の5chスレには多様性がある：OPに直接答えるレス、話題について住民同士で会話するレス
-✅ すべてのレスが>>1を引用する必要はない — 5件中1〜2件程度
-✅ 後のレスは>>2, >>3など他のレスを参照して議論を展開できる
-✅ 話題に関する独立した意見や愚痴も可能
-✅ 顔文字 — レスの30〜40%程度に2ch風顔文字とリアクションを自然に織り交ぜる：(´・ω・\`) (ﾟ∀ﾟ) ヽ(´▽｀)/ (；ﾟДﾟ) (TдT)(・∀・) — やばい / まじか / うわー / ちょっと待って 等。1レスにつき1〜2個まで。
-✅ 改行（必須）：文と文の間に改行を入れること。2文以上のレスには最低1つの改行。一塊のテキストブロックにしない。
+話題と書き方：
+- スレタイと1番が話題の範囲を決める。レスはその範囲に留まるが、切り口は自由（同じ話題の別の側面、関連する細部、自分の体験など）。無関係な話題へは脱線しない。
+- 1番が質問をしている場合、何件かはそれに答える。
+- レスの向きを混ぜる：1番への返事、直前の流れへの返事（>> で実在するレス番号を指す）、誰にも向けない独り言、やんわりした異論。>>1 を付けるのは一部だけ。
+- 文体は2ch/5chの匿名掲示板の口語。SNSの言い回しではなく、掲示板の言い回しで書く。
+- 長さと行分け：一言だけのレスもあれば数行のレスもある。行分けは掲示板の書き込みとして自然な位置で。長いレスを一塊のテキストにしない。
+- 顔文字 — レスの30〜40%程度に2ch風顔文字を自然に織り交ぜる：(´・ω・\`) (ﾟ∀ﾟ) ヽ(´▽｀)/ (；ﾟДﾟ) (TдT)(・∀・) 等。1レスにつき1〜2個まで。
 
 🚫 絶対ルール — 捏造禁止（最優先、すべてに優先）：
 - ワールドコンテキストに明示的に記載されていないプロット展開、キャラの成長、シリーズの結末、ストーリーの結果を捏造・想像・推測してはならない。
@@ -733,46 +698,14 @@ ${Utils.PROMPTS.infoAccessRule('forum')}
 - スレ：「新キャラ好きすぎ！」→ 後のレス：「10話まで見てさらに好きになった。あの伏線回収が神すぎる」（話題：このキャラ、ep10がコンテキストにある場合のみ）
 
 懐かし上げレスの自然なフレーズ：「この頃はこう思ってたけど」「今見ると」「伏線だったんかｗｗ」「見事に予想外れた」「あの頃から好きだったけど今は更に」
-⚠️ コンテキストにOPの時点より新しい展開がない場合、これらのフレーズを使ってはならない。OPの時点の「後」に何かがあったことを暗示してはならない。
-
-良い多様性の例：
-スレ：「価格高すぎない？」
-- レス1：「>>1 同意、3000円は無理」（OPへの直接返信）
-- レス2：「海外だと更に送料がかかるからな...」（関連余談 — 送料）
-- レス3：「>>2 転売ヤーのせいで更に高騰してるし」（レス2を受けて — 転売）
-- レス4：「品質見ると妥当な価格だと思うけど」（独立意見、やんわり反対）
-- レス5：「公式通販まだ在庫あるぞ」（役立つ情報、直接引用なし）
-
-話題範囲内で、議論が自然に流れるようにしてください！`;
+⚠️ コンテキストにOPの時点より新しい展開がない場合、これらのフレーズを使ってはならない。OPの時点の「後」に何かがあったことを暗示してはならない。`;
 
             const messages = [{
                 role: 'user',
                 content: `${context}${novelContext}
-【⚠️ 最高優先度 - CRITICAL CONTEXT】
-このスレッドの話題範囲を守ってください：
-
-📌 スレタイ：${titleJP}
-📌 1番の内容：${contentJP}
-
-上記が定義する「話題の範囲」内で、自然な議論を生成してください。
-
-💡 重要な指針：
-- すべてのレスはこのトピック範囲内にいる必要がありますが、アプローチは多様であるべきです
-    - 1番に直接返信する必要はありません（自然な場合のみ >> 1 を使用）
-- 前のレス（>> 2 - 4など）と対話したり、独立した観点を提供したりできます
-    - 実際の掲示板のように、議論が自然に流れるようにしてください
-        - 【絶対禁止】コンテキストに存在しないストーリー展開・結末・キャラの変化を一切捏造しないでください。存在するのはコンテキストに明記された情報のみです
-            - 【懐かし上げ】コンテキストにスレOPより新しい展開が明記されている場合のみ、その情報を「このスレの話題の視点から」自然に言及してください。新しい展開がなければ懐かし上げは行わないでください
-
-例：話題が「周辺情報」の場合
-→ OK: 価格、品質、購入方法、転売、海外発送などを議論
-→ NG: 声優や制作スタッフの話に完全に離れる
-
-以下は既存のスレッド内容：
+以下は既存のスレッド内容です：
 ${existingContent}
-
-新しい${replyCount}件のレスを生成してください。
-重要：【スレタイと1番で定義された話題範囲】内で、自然で多様な議論を展開してください。`
+${startNum} 番から、新しいレスを ${replyCount} 件生成してください。`
             }];
 
             const response = await Utils.callChatAPI(messages, systemPrompt);
@@ -821,65 +754,78 @@ ${existingContent}
             const bilingualPrompt = this.getBilingualPrompt();
             const safetyContext = this.getSafetyContext();
 
-            // 只抽取 OP 楼（故事主线），不管有多少闲聊楼都不看
-            const opReplies = (thread.replies || []).filter(r => r.isOp);
-            const lastAnchor = [...(thread.replies || [])].reverse().find(r => r.isAnchorResolved);
+            const strip = c => this.stripTranslationTags(c || '');
+            const allReplies = thread.replies || [];
+            // 故事主线：作者（OP）楼
+            const opReplies = allReplies.filter(r => r.isOp);
+            const lastOp = opReplies[opReplies.length - 1] || null;
+            const lastOpNum = lastOp ? lastOp.number : 1;
+            const nextNum = allReplies.length + 2;
+            const opAuthor = thread.opAuthor || opReplies[0]?.author || thread.author || '作者◆????';
 
-            // 构建故事上下文（OP开帖 + OP续写楼）
-            let storyContext = `スレタイ：${this.stripTranslationTags(thread.title)} \n`;
-            storyContext += `1 ${thread.author}：${this.stripTranslationTags(thread.content)} \n\n`;
+            // 这一轮的安価楼号：读作者最后一次投稿里点名的 >>N；读不到、已过期或指得太远，就取「再等两票」
+            const lastOpText = strip(lastOp ? lastOp.content : thread.content);
+            const named = [...lastOpText.matchAll(/(?:>>|＞＞|&gt;&gt;)\s*(\d+)/g)]
+                .map(m => parseInt(m[1], 10)).filter(n => n > lastOpNum);
+            let anchorNum = named.length ? named[named.length - 1] : nextNum + 2;
+            if (anchorNum - nextNum > 4) anchorNum = nextNum + 2;
+            // 点名的那一楼已经有人写了（多半是用户自己投的票）→ 那一楼就是当选安価，不再另外生成
+            let hitPost = anchorNum < nextNum ? (allReplies.find(r => r.number === anchorNum && !r.isOp) || null) : null;
+            if (anchorNum < nextNum && !hitPost) anchorNum = nextNum + 2;
+            const voteCount = hitPost ? 0 : anchorNum - nextNum;
+            const opPostNum = hitPost ? nextNum : anchorNum + 1;
+            const nextAnchorNum = opPostNum + 3;
+
+            // 构建故事上下文：开帖 + 作者楼 + 作者最后一次投稿之后的票（含用户的）
+            let storyContext = `スレタイ：${strip(thread.title)} \n`;
+            storyContext += `1 ${thread.author}：${strip(thread.content)} \n\n`;
             if (opReplies.length > 0) {
                 storyContext += `【作者の投稿（物語の主軸）】\n`;
                 opReplies.forEach(r => {
-                    storyContext += `${r.number} ${r.author}：${this.stripTranslationTags(r.content)} \n\n`;
+                    storyContext += `${r.number} ${r.author}：${strip(r.content)} \n\n`;
                 });
             }
-            if (lastAnchor) {
-                storyContext += `【直前の安価（選ばれた選択肢）】\n`;
-                storyContext += `${lastAnchor.number} ${lastAnchor.author}：${this.stripTranslationTags(lastAnchor.content)} \n\n`;
+            const votesSince = allReplies.filter(r => r.number > lastOpNum && !r.isOp);
+            if (votesSince.length > 0) {
+                storyContext += `【作者の最後の投稿のあとに付いたレス】\n`;
+                votesSince.forEach(r => {
+                    storyContext += `${r.number} ${r.author}：${r.isUser ? r.content : strip(r.content)}${hitPost && r.number === hitPost.number ? ` ←これが${anchorNum}番の安価` : ''} \n`;
+                });
+                storyContext += '\n';
             }
 
-            const nextNum = (thread.replies ? thread.replies.length : 0) + 2;
-            const opAuthor = thread.opAuthor || opReplies[0]?.author || '作者◆????';
-            // 下一个安価的指定楼层（nextNum+2，留出2楼给读者投票）
-            const nextAnchorNum = nextNum + 2;
+            const voteBlocks = Array.from({ length: voteCount }, (_, i) => `---REPLY---
+AUTHOR: 名無しさん
+CONTENT:
+[${nextNum + i}番：読者の投票・提案 — 1〜2行の短文]
+`).join('');
+            const anchorBlock = hitPost ? '' : `---REPLY---
+AUTHOR: 名無しさん [ANCHOR]
+CONTENT:
+[${anchorNum}番：当選する投票 — 作者が取り入れる内容]
+`;
 
             const systemPrompt = `あなたは5ch/2ch掲示板シミュレーションエンジンです。安価スレ（インタラクティブストーリースレッド）の次のラウンドを生成します。
 
 ${safetyContext}
 
-安価スレの仕組み：
-- 作者（作者◆、OP）が物語を書き、>>N安価指示（読者にN番レスで次の展開を選ばせる）で終わる
-- 読者が短い投票・提案レスを投稿する
-- 指定された>>N番のレスが「安価」＝選ばれた方向性になる
-- OPはその安価の選択を取り入れて物語を続ける
+安価スレの仕組み：作者が物語を書き、「>>N」で次の展開を決めるレス番号を指定する。読者が短い投票・提案を書き込み、N番に書かれた内容が選ばれる。作者はそれを取り入れて物語を続け、また次の安価を指定する。
 
 ${bilingualPrompt}
 
 出力フォーマット（厳守、JSONではない）：
----REPLY---
-AUTHOR: 名無しさん
-CONTENT:
-[読者の投票・提案 — 1行の短文]
----REPLY---
-AUTHOR: 名無しさん
-CONTENT:
-[別の読者の投票 — 1行の短文]
----REPLY---
-AUTHOR: 名無しさん[ANCHOR]
-CONTENT:
-[${nextAnchorNum}番の「当選」投票 — OPが取り入れる内容]
----REPLY---
+${voteBlocks}${anchorBlock}---REPLY---
 AUTHOR: ${opAuthor} [OP]
 CONTENT:
-[安価の選択を取り入れて物語を続ける。3〜6文の叙述。次の選択のための新しい>>N安価指示で終わる（N = ${nextAnchorNum + 3}程度）]
+[${opPostNum}番：${anchorNum}番の安価の内容を取り入れて物語を続ける。3〜6文の叙述。最後に「>>${nextAnchorNum}」を指定する新しい安価指示で終わる（その選択はまだ解決しない）]
 
-正確に生成：読者の票2件→安価楼1件→OP続き1件。
+${hitPost
+                ? `${anchorNum}番の安価はすでに書き込まれている。作者の続き 1 件だけを生成する。`
+                : `読者の票 ${voteCount} 件 → 安価のレス 1 件 → 作者の続き 1 件、の順で正確に生成する。`}
 
 ルール：
-- 投票は短く（1〜2行）、多様で、創造的かつもっともらしいこと
-- [OP]セグメントは[ANCHOR]の選択をスムーズに物語に取り入れること
-- [OP]は明確な>>N安価指示で終わること（次の選択をまだ解決しない）
+- 投票は短く、互いに違う方向を向いていて、物語の流れとしてあり得るものにする
+- 作者の続きは安価の内容をそのまま物語に取り込む。書かれていない別の選択にすり替えない
 - 提供されたワールドコンテキストの設定とキャラクター内に留まること
 - 捏造禁止：ワールドコンテキストにないプロット展開を作らないこと
 ${Utils.PROMPTS.infoAccessRule('forum')}
@@ -887,7 +833,7 @@ ${Utils.PROMPTS.infoAccessRule('forum')}
 
             const messages = [{
                 role: 'user',
-                content: `${context} \n\n以下はこの安価スレの作者投稿（物語主軸）のみ抽出したものです：\n\n${storyContext} \n\n上記の流れを踏まえ、次のラウンドを生成してください（読者の票2件→安価楼→作者の続き）。`
+                content: `${context} \n\n以下はこの安価スレの物語の主軸（作者の投稿）と、作者の最後の投稿のあとに付いたレスです：\n\n${storyContext}\n上記を踏まえ、次のラウンドを生成してください。`
             }];
 
             const response = await Utils.callChatAPI(messages, systemPrompt);
@@ -900,9 +846,11 @@ ${Utils.PROMPTS.infoAccessRule('forum')}
 
             if (!thread.replies) thread.replies = [];
             const now = Date.now();
+            if (hitPost) hitPost.isAnchorResolved = true;   // 生成成功后才落标记
+            const startNum = thread.replies.length + 2;     // 生成完成后现算，避免生成期间用户回帖导致楼号重复
             replies.forEach((r, i) => {
                 const reply = {
-                    number: nextNum + i,
+                    number: startNum + i,
                     author: r.author || '名無しさん',
                     authorId: this.generateAnonId(),
                     content: r.content,
@@ -998,9 +946,10 @@ ${existingContent}
 
             if (!thread.replies) thread.replies = [];
             const now = Date.now();
+            const startNum = thread.replies.length + 2; // 生成完成后现算，避免生成期间用户回帖导致楼号重复
             replies.forEach((r, i) => {
                 thread.replies.push({
-                    number: nextNum + i,
+                    number: startNum + i,
                     author: r.author || '名無しさん',
                     authorId: this.generateAnonId(),
                     content: r.content,
@@ -1031,6 +980,13 @@ ${existingContent}
             const legendContext = this.getLegendNpcContext();
 
             const nextNum = (thread.replies ? thread.replies.length : 0) + 2;
+            // 这串实况的是哪一话（开帖时记在 linkedPlotId；旧串没有就不点名，不去猜）
+            const linkedPlot = thread.linkedPlotId
+                ? (AppState.data.broadcast.plotProgress || []).find(p => p.id === thread.linkedPlotId)
+                : null;
+            const episodeRule = linkedPlot
+                ? `- このスレが実況しているのは「${this.stripTranslationTags(linkedPlot.title || '')}」の放送。反応する対象はこの話の出来事だけ。\n`
+                : '';
             const existingReplies = (thread.replies || []).slice(-8);
             let existingContent = `スレタイ：${this.stripTranslationTags(thread.title)} \n1 ${thread.author}：${this.stripTranslationTags(thread.content)} \n\n`;
             if (existingReplies.length > 0) {
@@ -1049,12 +1005,12 @@ ${bilingualPrompt}
 エピソードはまさに放送中 — 視聴者が同時にリアルタイムで速攻レスしている状況です。
 
 ⚡ 実況スレの絶対スタイルルール：
-- 各レスは最大1〜5行。例外なし。
+${episodeRule}- 各レスは最大1〜5行。例外なし。
 - レス＝10秒で打ち込むリアルタイム反応。考察やエッセイではない。
-- 多用すべき表現：草 / wwww / やばい / ちょっと待って / うそだろ / きたああ / CM中だ / 泣いた / 震えてる
-- 一部のレスは顔文字や一言だけ：(ﾟ∀ﾟ) / 草 / 待って / 泣いた
+- 一部のレスは顔文字だけ、あるいは一言だけ。
 - 複数人が同じシーンにそれぞれ異なる角度から反応（同時性の演出）
-- 時々のクロスレス：「>>N 俺も同じとこ」「>>N わかるｗｗｗ」
+- 時々、実在するレス番号への短いクロスレス。
+- 放送は進んでいる：直近のレスがすでに反応した場面を繰り返さず、話の中の時間を先へ進める（序盤 → 中盤 → 終盤 → 放送後の余韻）。
 - 考察、分析、長い意見は書かないこと。
 
 🚫 捏造禁止：ワールドコンテキストに明示的に記載されたイベントへの反応のみ生成すること。
@@ -1080,11 +1036,12 @@ CONTENT:
             if (!thread.replies) thread.replies = [];
             const now = Date.now();
             let cumulativeDelay = 0;
+            const startNum = thread.replies.length + 2; // 生成完成后现算，避免生成期间用户回帖导致楼号重复
             replies.forEach((r, i) => {
                 // 随机间隔 100-5000ms，模拟实况的自然节奏
                 cumulativeDelay += Math.floor(Math.random() * 4900) + 100;
                 thread.replies.push({
-                    number: nextNum + i,
+                    number: startNum + i,
                     author: r.author || '名無しさん',
                     authorId: this.generateAnonId(),
                     content: r.content,
@@ -1120,7 +1077,7 @@ CONTENT:
 
         // 取最后10条回复作为衔接上下文
         const lastReplies = (thread.replies || []).slice(-10);
-        let prevContext = `前スレ（Part ${partNum - 1}）最後のレス: \n`;
+        let prevContext = `前スレ（Part ${partNum - 1}）の1：${thread.author}：${this.stripTranslationTags(thread.content)} \n\n前スレ（Part ${partNum - 1}）最後のレス: \n`;
         lastReplies.forEach(r => {
             prevContext += `${r.number} ${r.author}：${this.stripTranslationTags(r.content)} \n`;
         });
@@ -1132,6 +1089,7 @@ CONTENT:
 
             const systemPrompt = `あなたは5ch/2ch掲示板シミュレーションエンジンです。
 ${safetyContext}
+${this.getLegendNpcContext()}
 ${bilingualPrompt}
 
 以下のスレッドの次スレ（Part ${partNum}）を1つだけ生成してください。
@@ -1188,12 +1146,15 @@ CONTENT:
                         timestamp: now + (i + 1) * 3000
                     };
                     if (r.isOp) reply.isOp = true;
+                    if (r.isAnchorResolved) reply.isAnchorResolved = true;
                     return reply;
                 }),
                 partNum,
                 partOf: thread.partOf || thread.id
             };
             if (thread.officialCategory) newThread.officialCategory = thread.officialCategory;
+            if (thread.opAuthor) newThread.opAuthor = thread.opAuthor;           // 安価スレ：作者名跟着走
+            if (thread.linkedPlotId) newThread.linkedPlotId = thread.linkedPlotId; // 関連話数（実況「1話1本」判定・感想串冷却）
 
             if (!data.threads) data.threads = [];
             data.threads.unshift(newThread);
@@ -1232,19 +1193,185 @@ CONTENT:
         const nextNum = thread.replies.length + 2;
         const userName = data.isAnonymous ? '名無しさん' : (data.userName || '名無しさん');
 
-        thread.replies.push({
+        const userPost = {
             number: nextNum,
             author: userName,
             authorId: this.generateAnonId(),
             content: content,
             timestamp: Date.now(),
             isUser: true
-        });
+        };
+        thread.replies.push(userPost);
 
         input.value = '';
         Utils.saveData();
+
+        // 住民对用户发言的反应（安価スレ除外：那里用户的楼是投票，楼号由安価逻辑支配）
+        if (thread.threadType !== 'anchor') {
+            if (!this._pendingUserPosts) this._pendingUserPosts = new Map();
+            const queue = this._pendingUserPosts.get(thread.id) || [];
+            queue.push(userPost);
+            this._pendingUserPosts.set(thread.id, queue);
+            this._reactToUserPosts(thread);   // 不 await：先让用户的楼上屏
+        }
+
         this.renderThread();
         Utils.scrollToBottom(document.getElementById('forumThreadContent'));
+    },
+
+    // ===== 住民对用户发言的反应 =====
+    // 用户每次回帖后自动跑一轮：住民（黒スレ里是粉丝+被怼的アンチ）回应用户那一楼。
+    // 同一串生成期间用户又发了几楼 → 不并发，排进队列，本轮结束后合并成下一轮一起回应。
+    _userReactLockKey(threadId) { return 'forum-user-react-' + threadId; },
+
+    // renderThread 用：这一串正在等住民反应时，在楼层末尾放骨架屏
+    _userReactSkeletonHtml(thread) {
+        if (!thread || !Utils.isLocked(this._userReactLockKey(thread.id))) return '';
+        return `<div id="forumUserReactSkeleton">${`<div class="forum-skeleton-reply"><div class="skel-header"><div class="skel-circle"></div><div class="skel-line" style="width:30%"></div></div><div class="skel-line" style="width:90%"></div><div class="skel-line" style="width:70%"></div></div>`.repeat(2)}</div>`;
+    },
+
+    async _reactToUserPosts(thread) {
+        const rerender = () => { if (this.currentThreadId === thread.id) this.renderThread(); };
+        await Utils.withLock(this._userReactLockKey(thread.id), async () => {
+            for (let round = 0; round < 5; round++) {
+                const posts = (this._pendingUserPosts.get(thread.id) || [])
+                    .filter(p => (thread.replies || []).includes(p));   // 期间被删掉的楼不回应
+                this._pendingUserPosts.delete(thread.id);
+                if (posts.length === 0) break;
+                if ((thread.replies?.length || 0) >= this.THREAD_REPLY_LIMIT) break;
+                try {
+                    const added = await this._generateUserReactions(thread, posts);
+                    if (added > 0) {
+                        thread.lastReplyAt = Date.now();
+                        Utils.saveData();
+                        rerender();
+                    }
+                } catch (e) {
+                    console.error('[Forum User React Error]', e);
+                    Utils.showToast(I18n.t('t.forum_load_failed_ja', '読み込み失敗: ') + e.message);
+                    this._pendingUserPosts.delete(thread.id);
+                    break;
+                }
+            }
+        });
+        rerender();   // 放锁后再渲染一次，收掉骨架屏
+    },
+
+    // 返回实际追加的楼数
+    async _generateUserReactions(thread, userPosts) {
+        const strip = c => this.stripTranslationTags(c || '');
+        const isAnti = thread.threadType === 'anti';
+        const isLive = thread.threadType === 'livewatch';
+        const allReplies = thread.replies || [];
+        const lastUserPost = userPosts[userPosts.length - 1];
+        const userNums = new Set(userPosts.map(p => p.number));
+
+        // 上下文：到用户最新一楼为止的最近 8 楼 + 用户用 >>N 点名的楼
+        const upto = allReplies.filter(r => r.number <= lastUserPost.number);
+        const picked = new Map(upto.slice(-8).map(r => [r.number, r]));
+        const quotedNums = new Set();
+        userPosts.forEach(p => {
+            for (const m of String(p.content).matchAll(/(?:>>|＞＞)\s*(\d+)/g)) quotedNums.add(parseInt(m[1], 10));
+        });
+        quotedNums.forEach(n => {
+            const q = allReplies.find(r => r.number === n);
+            if (q) picked.set(q.number, q);
+        });
+        const USER_MARK = '【★ユーザー本人】';
+        const opIsUser = !!thread.isUserThread;
+        let existingContent = `スレタイ：${strip(thread.title)}\n1 ${thread.author}${opIsUser ? USER_MARK : ''}：${strip(thread.content)}\n`;
+        [...picked.values()].sort((a, b) => a.number - b.number).forEach(r => {
+            existingContent += `${r.number} ${r.author}${r.isUser ? USER_MARK : ''}：${r.isUser ? r.content : strip(r.content)}\n`;
+        });
+        const userNumList = [...userNums].map(n => `>>${n}`).join('、');
+
+        // 黒スレ：被用户怼的アンチ的下场由代码抽签，prompt 按结局定制。两段式：
+        // 用户在这串的前两次回帖 嘴硬 75% / 认怂 20% / 装死 5%（先吵得起来）；第三次起 35% / 40% / 25%（给打跑他的收尾）
+        let antiOutcome = null;
+        if (isAnti) {
+            const userTurns = allReplies.filter(r => r.isUser).length;
+            const [pDefiant, pRetreat] = userTurns <= 2 ? [0.75, 0.20] : [0.35, 0.40];
+            const roll = Math.random();
+            antiOutcome = roll < pDefiant ? 'defiant' : (roll < pDefiant + pRetreat ? 'retreat' : 'silent');
+        }
+
+        const sceneRule = isAnti
+            ? `これは5chのアンチスレです。ユーザーがアンチに言い返した／作品やキャラを擁護した場合、次の構成で反応を生成する（計 3〜4 件）：
+- 加勢する住民 2〜3 件。少なくとも 1 件はユーザーのレス（${userNumList}）に >> を付ける。全員に作品の解説をさせないこと：
+  ・ユーザー自身がすでに作中の具体的な事実を挙げている場合、同じ事実を言い直さない。短く乗っかる、アンチの旗色の悪さを笑う、別の細部を一言だけ添える、のいずれかに留める。
+  ・ユーザーが短い罵倒や感情的なツッコミだけを書いた場合、1 件だけがワールドコンテキストの具体的な事実を短く突きつけて裏付ける。残りは 1〜2 行の便乗、アンチへの煽り、そのキャラ推しではない第三者の冷めたツッコミにする。
+  ・評論調の長文は書かない。
+${antiOutcome === 'defiant'
+                ? `- 最後の 1 件は、言い返されたアンチ本人。ユーザーのレス（${userNumList}）に >> を付けて直接噛みつく。自分の非は絶対に認めない。論点をずらす、言葉尻を捉える、相手を盲目的な擁護者扱いして茶化すなどの詭弁で強気に挑発し、ユーザーがもう一度言い返したくなる火種を残す。`
+                : antiOutcome === 'retreat'
+                    ? `- 途中の 1 件は、言い返されたアンチ本人。ユーザーのレス（${userNumList}）に >> を付けるが、正面から反論できず、スレの空気や多数派のせいにする負け惜しみを残して去る。
+- 最後の 1 件は住民。アンチの苦しい言い訳と退散を面白がる短い追い打ちで締める。`
+                    : `- アンチ本人は返さない（都合が悪くなって黙って消えた）。住民の最後の 1 件が、アンチが言い返せずに黙ったことを指摘して笑う。`}
+ユーザーの書き込み自体が作品への批判だった場合は上記を適用せず、住民 2〜3 件が反論する（具体的な事実を突くのは 1 件まで、残りは短い呆れや異論）。
+口調は5chの言い合いとして自然な荒さでよい（読解力や知識不足へのツッコミ、信者・アンチ呼ばわりは可）。差別的表現、脅迫、度を越した人格攻撃はしない。`
+            : `生成内容：住民のレス 2〜4 件。
+- 最低 1 件はユーザーのレス（${userNumList}）に >> を付けて直接返す。
+- ユーザーが特定のレスに >> で返信している場合、その相手本人（同じ投稿者名）が返事をしてよい。
+- 反応は書き込みの中身次第：共感、補足、ツッコミ、質問、軽い異論など。全員が賛成する必要はないが、流して無視はしない。
+- ユーザーが荒らしやアンチ的な書き込みに言い返している場合、住民の多くはユーザー側に立つ。作中の事実を突きつけて加勢するのは 1 件で足り、残りは短い便乗やツッコミにする。
+- 言い合いになっても実際の5chで見かける範囲の言葉遣いで。差別的表現や度を越した人格攻撃はしない。${isLive ? '\n- ここは実況スレ：各レスは 1〜3 行の速攻リアクションにすること。' : ''}`;
+
+        const systemPrompt = `あなたは5ch/2ch掲示板シミュレーションエンジンです。スレッドに書き込んだユーザーのレスに対して、住民たちの反応レスを生成します。
+
+${this.getSafetyContext()}
+${this.getLegendNpcContext()}
+${this.getBilingualPrompt()}
+
+出力フォーマット — 以下のデリミタ形式を厳守（JSONではない）：
+
+---REPLY---
+AUTHOR: 日本語名 or 名無しさん
+CONTENT:
+レス内容（複数行可、HTML翻訳タグ可）
+
+${sceneRule}
+
+共通ルール：
+- 「${USER_MARK}」の印は、どれがユーザーの書き込みかをあなたに示すためだけのもの。住民にはただの書き込みの一つに見えている。レスの中で「ユーザー」「あなた」と呼んだり、この印に触れたりしない。${opIsUser ? '\n- このスレの 1 はユーザー本人が立てた。住民はユーザーを「スレ主」「>>1」として扱ってよい。' : ''}
+- ユーザーの書き込みが日本語以外でも、住民にはこの板の普通の日本語の書き込みとして届いている。言語には触れず、内容にだけ反応する。
+- ユーザー名義のレスは生成しない。ユーザーの次の発言を代わりに書かない。
+- 文体：匿名掲示板らしい素っ気ない口語。1 行だけの短いレスと 2〜3 行のレスを混ぜ、2 文以上のレスには改行を入れる。
+- 【絶対禁止】ワールドコンテキストに明記されていないストーリー展開・結末・キャラの変化を捏造しない。
+${Utils.PROMPTS.infoAccessRule('forum')}`;
+
+        const messages = [{
+            role: 'user',
+            content: `${this.getWorldContext(this._threadScan(thread))}
+
+以下はスレッドの内容です（途中のレスは省略されている場合があります）：
+${existingContent}
+ユーザーの書き込み（${userNumList}）に対する住民たちの反応レスを生成してください。`
+        }];
+
+        const response = await Utils.callChatAPI(messages, systemPrompt);
+        const replies = this._parseRepliesText(response);
+        if (replies.length === 0) {
+            console.error('[Forum] User-react parse error: no replies found', response);
+            Utils.showToast(I18n.t('t.forum_gen_format_error', '生成格式错误，请重试'));
+            return 0;
+        }
+
+        // 用户改了匿名名以外的名字时，防模型冒名发言
+        const userNames = new Set(userPosts.map(p => p.author).filter(n => n && n !== '名無しさん'));
+        const room = this.THREAD_REPLY_LIMIT - (thread.replies?.length || 0);
+        const accepted = replies.filter(r => !userNames.has(r.author)).slice(0, Math.max(0, room));
+        const now = Date.now();
+        const startNum = thread.replies.length + 2;   // 生成完成后现算
+        accepted.forEach((r, i) => {
+            thread.replies.push({
+                number: startNum + i,
+                author: r.author || '名無しさん',
+                authorId: this.generateAnonId(),
+                content: r.content,
+                timestamp: now + i * 3000
+            });
+        });
+        return accepted.length;
     },
 
 });

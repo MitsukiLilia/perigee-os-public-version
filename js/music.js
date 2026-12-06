@@ -28,77 +28,127 @@ const Music = {
         { value: 'other',        labelKey: 'music.type_other',        label: 'その他',                 styleHint: '' }
     ],
 
-    // 生成方式：minimax = Perigee 内合成音频；suno = 只出歌词＋Suno 风格标签，用户复制到 Suno 使用。
-    // 旧歌没有 engine 字段，一律按 minimax 处理。
-    ENGINES: [
-        { value: 'suno',    labelKey: 'music.engine_suno' },
-        { value: 'minimax', labelKey: 'music.engine_minimax' }
-    ],
-
+    // 生成方式：只有 Suno（出歌词＋Suno 风格标签，用户复制到 Suno 使用）。MiniMax 的音乐模型已下线，不再提供。
+    // 以前用 MiniMax 合成好的旧歌（有 audioId、stage 为 done）照旧能播；其余一律按 Suno 处理。
     _engineOf(song) {
-        return song && song.engine === 'suno' ? 'suno' : 'minimax';
+        if (song && song.engine !== 'suno' && song.audioId && song.stage === 'done') return 'minimax';
+        return 'suno';
     },
 
-    // 写词方针（v2.279.0）：只讲手法、不放任何现成歌词当例子——例子会被模型原样搬进每首歌。
-    // common 常驻注入；按 songType 再拼一段类型补充（instrumental / other 只用 common）。
+    // ─── 作词分两步（v2.297.0）─────────────────────────────────
+    // 第一步「制作人」读作品资料，填一张很短的依頼書：只写感情和人，不写事件、名字、物件，也不替音乐人想比喻。
+    // 第二步「音乐人」只看依頼書写词，看不到剧情和世界书——歌是写给所有人听的，和作品的联系由看过的人自己带来。
+    // 两步的方针都只讲做法，不放任何现成歌词或具体作品当例子（例子会被模型原样搬进每首歌）。
+
+    // 第一步：制作人按曲种决定「从作品里取哪一种感情」
+    BRIEF_FOCUS: {
+        op: '物語が始まる時点で、中心人物が抱えている問いや、困難に向かう姿勢。結末や後半で明らかになることから生まれる感情は選ばない。',
+        ed: '本編が終わったあとに残る気持ち。静かに振り返る余韻か、表舞台の裏で続いている執着や代償か、作品に合う方を一つ。',
+        insert: 'アンカーの回のある一瞬に、その場にいる人物の胸の内で起きていること。前後の経緯は含めない。',
+        diegetic: '歌い手である人物が、自分の歌として人前で歌える範囲の気持ち。本人が聴衆に知られたくないことは含めない。',
+        theme: '作品全体を通して最も深いところにある葛藤、または中心となる二人の関係の核。',
+        character: 'その人物が騒ぎから離れて一人でいるときの素顔。人前で見せる顔と本音との差。',
+        image: '作品や人物がまとっている空気。感情の核は淡くてよい。'
+    },
+
+    // 第一步的系统提示（制作人）。withVoice：角色歌/剧中歌多一栏说话方式；withStage：剧中歌再多一栏唱的场合
+    _briefSystemPrompt(typeMeta, songType, hasTitle) {
+        const withVoice = songType === 'character' || songType === 'diegetic';
+        const withStage = songType === 'diegetic';
+        const focus = this.BRIEF_FOCUS[songType] || '作品の中心にある感情を一つ。';
+        const lines = [
+            'あなたはアニメ作品の音楽プロデューサーです。外部のシンガーソングライターにタイアップ曲を依頼するための、短い依頼書を書きます。',
+            '',
+            'この曲は作品を観ていない人も聴きます。街で流れたとき、作品を知らない人が自分のことのように感じられる歌であることが、依頼の目的です。作品を観た人は、歌を聴けば自分で物語を重ねます。だから依頼書に書くのは「感情」と「人」だけです。',
+            '',
+            '下の作品資料はあなただけが読みます。音楽家には渡りません。音楽家が受け取るのは、あなたが書く依頼書だけです。',
+            '',
+            `[この曲で取り出すもの — ${typeMeta.label || songType}]`,
+            focus,
+            '',
+            '[依頼書の書き方]',
+            '- 作品を知らない人が読んでも、どの作品の話か分からない言葉だけで書く。人物名、組織や能力の名前、作中の用語、起きた出来事、場面、場所、作中に出てくる物は、依頼書のどこにも書かない。',
+            '- 情景、小道具、比喩、モチーフは提案しない。何に喩えるかを決めるのは音楽家の仕事。',
+            '- 感情は、誰もが一度は経験したことのある気持ちとして、ふだんの言葉で言い切る。あらすじや作品評の口調（「〜を描く」「〜の物語」「〜を乗り越えて」）にしない。',
+            '- 各欄は短く。全体で 300 字以内。',
+            '',
+            '[出力形式 — この欄名と順番のまま、欄名のあとに内容を書く。ほかの文は書かない]',
+            '感情の核：（一、二文。この歌が歌う、ただ一つの気持ちや心の矛盾）',
+            '歌い手と相手：（一人称／相手の呼び方／二人の距離／いつの時点から語っているか）',
+            '温度と流れ：（曲の始まりの気分 → 終わりの気分。明るさと速さの体感）'
+        ];
+        if (withVoice) lines.push('話し方：（歌い手の一人称、語尾や口調の特徴、人前での顔と一人のときの差。経歴や出来事は書かない）');
+        if (withStage) lines.push('歌う場：（どのくらいの規模の場で、どんな聴き手に向けて歌われる曲か。それだけ）');
+        lines.push('依頼者の希望：（下に [User Direction] があれば、その意図を上の書き方に従って言い直す。曲調や言葉づかいの指定はそのまま残す。なければ「なし」）');
+        if (hasTitle) lines.push('', '曲のタイトルはすでに決まっています。タイトルは依頼書に書かなくてよい。');
+        return lines.join('\n');
+    },
+
+    // 歌词的书写格式（给 Suno 用）。方括号＝结构和编曲指示，不会被唱；圆括号里的字会被当成和声唱出来。
+    // 规则里不放具体的词当例子（会被原样搬进歌词）。
+    LYRIC_FORMAT: [
+        '[歌詞の書式 — この歌詞は Suno の歌詞欄にそのまま貼り付けられる]',
+        '1. 角括弧 [ ] は構成と編曲の指示で、歌われない。各セクションの前に、英語で一行だけ置く。',
+        '   - 使えるタグ：[Intro] [Verse 1] [Verse 2] [Pre-Chorus] [Chorus] [Instrumental Interlude] [Bridge] [Break] [Final Chorus] [Outro]。歌詞のいちばん最後は、必ず [End] だけの行で閉じる。',
+        '   - [Intro] [Instrumental Interlude] [Bridge] [Outro] には、コロンのあとに楽器や歌い方の短い指示を英語で添えてよい（[タグ: 英語 2〜6 語] の形）。曲の温度に合う楽器を自分で選ぶ。',
+        '   - 角括弧の中は英語だけ、短く。文章や日本語を入れると歌詞として歌われてしまう。',
+        '2. 丸括弧 ( ) の中は、コーラスとして実際に歌われる。楽器の指示、ト書き、読みがな、訳は絶対に丸括弧に入れない。重ねて歌わせたい短い言葉があるときだけ、曲中に二、三か所まで使ってよい。',
+        '3. 読み間違えられないための表記：',
+        '   - 漢字に読みがなを添えない（漢字と仮名の両方が歌われる）。ルビ、注釈、原語の併記もしない。',
+        '   - ふつうの言葉は漢字かな交じりのまま書く。読みが複数ある漢字や、本来と違う読ませ方をしたい言葉は、最初からひらがなで書く。',
+        '   - 数はアラビア数字を使わず、かなか漢数字で書く。',
+        '4. 長さ：歌詞本文は日本語 350〜750 字（角括弧の行は数えない）。セクション名のあとに歌詞の行を続け、説明は書かない。'
+    ],
+
+    // 第二步：音乐人的写词方针。common 常驻；按 songType 再拼一段（instrumental / other 只用 common）。
     LYRIC_CRAFT: {
         common: [
-            '[作詞の方針 — 物語を説明せず、体験させる]',
-            '上の作品資料とタイムラインは「素材」であり、歌詞はその要約ではない。出来事を時系列に並べて歌うこと（あらすじの韻文化）はしない。',
-            '1. 一点に絞る：タイムラインから、物語を貫く核の葛藤・関係・決定的な一瞬の感情を一つだけ選び、曲全体でそれを掘り下げる。',
-            '2. 固有名詞・設定用語を出さない：キャラクター名、組織名、能力名、事件名、作中用語はそのまま書かない。日常の言葉、自然現象、身体感覚、身の回りの物に置き換え、作品を知る人だけが二重の意味に気づく程度にとどめる。',
+            '[作詞の方針]',
+            '1. 誰の歌にもなるように書く：この曲は作品を観ていない人も聴く。作品名を伏せて街で流れても、聴いた人が自分のことだと感じられる歌にする。作品とのつながりは、観た人が自分で重ねるもの。歌詞の側から指し示さなくてよい。',
+            '2. 言葉は自分の暮らしから選ぶ：依頼書にあるのは感情と人だけ。情景、物、比喩は、あなた自身の日常、季節や天気、身体の感覚の中から選ぶ。',
             '3. 感情を名指ししない：「悲しい」「運命」「絆」「奇跡」のような抽象語を連呼しない。感情は手触り・温度・光・音・距離といった具体的な感覚や情景に託す。ごく小さな身体感覚と大きな風景を並べ、その落差で感情の大きさを伝えるのも有効。',
-            '4. 本音は遅らせる：最初から本音を叫ばない。情景、強がり、建前、他者からの視線などから入り、曲が進むにつれて少しずつ崩し、最も切実な一行は終盤（Bridge や最後の Chorus の前後）まで取っておく。本音を言い切らず余韻で終える曲もあり得るので、作品と曲の性格に合わせて選ぶ。',
+            '4. 本音は遅らせる：最初から本音を叫ばない。情景、強がり、建前などから入り、曲が進むにつれて少しずつ崩し、最も切実な一行は終盤（Bridge や最後の Chorus の前後）まで取っておく。本音を言い切らず余韻で終える曲もあり得るので、曲の性格に合わせて選ぶ。',
             '5. 繰り返しで意味を変える：Chorus のフレーズは繰り返してよいが、Bridge を経た最後の Chorus では、同じ言葉（または一語だけ変えた言葉）が違う重さ・違う意味に聞こえるように組み立てる。',
-            '6. 歌われる言葉として書く：Chorus の頭や伸ばす音には、母音が開いて伸びやかに歌える言葉を置く。言葉を詰める部分と、極端に減らして息の余白を残す部分の緩急をつける。英語フレーズは飾りにせず、日本語では言いにくい本音や、主人公の主観と対立する別の声など、役割がある場合だけ使う。',
-            '7. この作品だけの比喩を育てる：一曲で使う比喩・モチーフは少数に絞り、曲を通して変化させる。どの作品にも使える決まり文句は避け、この作品の世界と人物の質感から生まれたものにする。',
+            '6. 歌われる言葉として書く：Chorus の頭や伸ばす音には、母音が開いて伸びやかに歌える言葉を置く。言葉を詰める部分と、極端に減らして息の余白を残す部分の緩急をつける。英語フレーズは飾りにせず、日本語では言いにくい本音など、役割がある場合だけ使う。',
+            '7. 比喩は少なく、育てる：一曲で使う比喩・モチーフは一つか二つに絞り、曲を通して変化させる。',
             '（セクションの対応：Verse＝Aメロ、Pre Chorus＝Bメロ、Chorus＝サビ、Bridge＝Cメロ）'
         ],
         op: [
             '[タイプ別：OP]',
-            '- 立ち位置：物語の幕開けに鳴る曲。結末や具体的な展開は明かさず、作品世界のルール、熱量、中心にある問いを打ち出す。',
-            '- 手法：主人公を取り巻く世界のノイズや視線、または困難に向かう姿勢から入る。Verse で状況、Pre Chorus で緊張を高め、Chorus で作品を象徴するフックを解き放つ。',
-            '- 避けること：各話の出来事を順に歌うこと。OP が歌うのは「何が起きたか」ではなく「何のために生きるのか、戦うのか」。'
+            '- 立ち位置：物語の幕開けに鳴る曲。答えではなく、問いと熱量を打ち出す。',
+            '- 手法：自分を取り巻く世界のノイズや視線、または困難に向かう姿勢から入る。Verse で状況、Pre Chorus で緊張を高め、Chorus でフックを解き放つ。歌うのは「何のために生きるのか、進むのか」。'
         ],
         ed: [
             '[タイプ別：ED]',
-            '- 立ち位置：本編が終わった後に流れる曲。方向は二つあり、作品に合う方を選ぶ。(a) 余韻型：時間が過ぎた後や帰り道から、言えなかった言葉や季節の移ろいを静かに振り返る。(b) 表裏型：本編の表舞台の裏で進む執念、代償、逃れられない宿命を描く。',
-            '- 手法：1番と2番の間で、時間の経過や関係の変化を描く。最後の一行には、聴き終えた後も残る問いや含みのある言葉を置く。',
-            '- 避けること：「いろいろあったけれど大切なことに気づいた」式の総括や教訓。'
+            '- 立ち位置：すべてが終わったあとに流れる曲。依頼書の「温度と流れ」に沿って、静かに振り返るか、表に出ない執着を見つめる。',
+            '- 手法：1番と2番の間で、時間の経過や距離の変化を描く。最後の一行には、聴き終えた後も残る問いや含みのある言葉を置く。総括や教訓で締めない。'
         ],
         insert: [
             '[タイプ別：挿入歌]',
-            '- 立ち位置：物語のある決定的な場面の最中に、映像と重なって流れる曲。視点はその場面の中にいる人物の内側。',
-            '- 手法：前後の経緯は説明しない。その瞬間に見えている景色、肌に触れている感覚、胸の中で起きた衝動だけを拡大して書く。静かな独白のような Verse から、感情が開く Chorus へつなぐ。',
-            '- 避けること：画面で起きている動作を実況すること。歌うのは動作ではなく、その瞬間に心の中で鳴っているもの。'
+            '- 立ち位置：ある決定的な一瞬の最中に流れる曲。視点はその瞬間の中にいる人の内側。',
+            '- 手法：前後の経緯は語らない。その瞬間に肌に触れている感覚と、胸の中で起きた衝動だけを拡大して書く。静かな独白のような Verse から、感情が開く Chorus へつなぐ。'
         ],
         diegetic: [
             '[タイプ別：劇中歌]',
-            '- 立ち位置：物語の世界に実在する曲。登場人物が自分の作品として、ステージや配信などで実際に歌う。BGM ではなく、作中の観客にも聴こえている歌。',
-            '- 手法：歌い手であるその人物が「自分ならどんな歌を書くか」という視点で書く。作風、言葉の癖、聴き手との距離感はその人物のものにする。物語の出来事は、本人が自分の経験を歌に変えた形で入れ、ナレーションのように説明しない。',
-            '- 二重の意味：作中の観客が聴き取る表の意味と、本人と物語を知る人だけが気づく裏の意味を重ねる。',
-            '- 避けること：物語の出来事をそのまま歌詞に並べること。歌い手本人が人前で歌うには不自然な、内情の暴露や説明的な台詞。'
+            '- 立ち位置：歌い手本人が、自分の作品として人前で歌う曲。依頼書の「話し方」と「歌う場」に合わせ、その人が書きそうな言葉、その聴き手に届く距離感で書く。',
+            '- 手法：聴き手がそのまま受け取れる一曲として成立させる。歌い手の個人的な思いは、本人が人前で歌える形に変えて滲ませる。'
         ],
         theme: [
             '[タイプ別：テーマソング]',
-            '- 立ち位置：物語全体の核心を結晶させる曲。最も深い葛藤を背負う中心人物、または中心となる関係の内側に深く潜る。',
-            '- 手法：曲全体を貫く一つの比喩の体系を作り、その変化で人物の軌跡を表す。前半は抑制や偽装や反語、中盤で抑えきれなくなり、終盤ですべてを剥がした祈り・決意・告白へ向かう。',
-            '- 避けること：最初から最後まで同じ強さで叫び続けること。抑えがなければ、最後に高まる余地がなくなる。'
+            '- 立ち位置：依頼書の「感情の核」に最も深く潜る曲。',
+            '- 手法：曲全体を貫く一つの比喩の体系を作り、その変化で心の軌跡を表す。前半は抑制や反語、中盤で抑えきれなくなり、終盤ですべてを剥がした祈り・決意・告白へ向かう。抑えがあるから、最後に高まる。'
         ],
         character: [
             '[タイプ別：キャラクターソング]',
-            '- 立ち位置：本筋の騒ぎから一歩離れた場所で、その人物が一人で向き合う素顔。',
-            '- 手法：その人物の口調、一人称、二人称を保つ。性格は説明せず、日常の小さな癖、身の回りの物、人や景色への接し方から浮かび上がらせる。人前で見せる顔と、ふと漏れる本音との差を描く。',
-            '- 避けること：「私はこういう性格だ」という自己紹介や、設定の読み上げ。'
+            '- 立ち位置：その人が一人で向き合う素顔。',
+            '- 手法：依頼書の「話し方」にある口調、一人称、相手の呼び方を保つ。性格は説明せず、日常の小さな癖や、人や景色への接し方から浮かび上がらせる。人前で見せる顔と、ふと漏れる本音との差を描く。'
         ],
         image: [
             '[タイプ別：イメージソング]',
-            '- 立ち位置：物語の因果から離れた、作品や人物の心象風景・色彩・空気感のスケッチ。',
-            '- 手法：出来事や会話は追わない。色、光、温度、湿度、季節の匂いといった感覚的なイメージを重ねる。反復と余白を活かし、聴き手がその世界の空気を吸い込むような曲にする。',
-            '- 避けること：因果関係のはっきりした具体的な出来事を入れること。'
+            '- 立ち位置：心象風景・色彩・空気感のスケッチ。',
+            '- 手法：出来事や会話は追わない。色、光、温度、湿度、季節の匂いといった感覚的なイメージを重ねる。反復と余白を活かし、聴き手がその空気を吸い込むような曲にする。'
         ]
     },
-
     // 卡片渐变色池（Spotify 风格）
     _gradients: [
         'linear-gradient(135deg, #1DB954, #191414)',
@@ -120,6 +170,37 @@ const Music = {
         if (!AppState.data.music) AppState.data.music = { songs: [] };
         if (!Array.isArray(AppState.data.music.songs)) AppState.data.music.songs = [];
         this.renderSongList();
+        this._showTwoStepNotice();
+    },
+
+    // 一次性说明（v2.297.1）：写词改成调用两次模型＋只保留 Suno。进音乐页时弹出，只有点「已阅读」才能关
+    // （没有关闭键、点遮罩不关）。没点就离开的话，下次进来还会再弹。节点挂在音乐页里，离开这一屏时跟着隐藏。
+    _showTwoStepNotice() {
+        if (AppState.data.music.twoStepNoticeAck) return;
+        if (document.getElementById('musicTwoStepNotice')) return;
+        const host = document.getElementById('lyric-lab');
+        if (!host) return;
+        const node = document.createElement('div');
+        node.id = 'musicTwoStepNotice';
+        node.className = 'modal-overlay active';
+        node.innerHTML = `
+            <div class="modal-window" style="max-width: 440px;">
+                <h3 style="margin-bottom: 14px;">${I18n.t('music.notice_title')}</h3>
+                <ul style="margin: 0 0 18px; padding-left: 20px; font-size: 14px; line-height: 1.7; color: var(--text-primary);">
+                    <li>${I18n.t('music.notice_twice')}</li>
+                    <li>${I18n.t('music.notice_why')}</li>
+                    <li>${I18n.t('music.notice_suno')}</li>
+                </ul>
+                <button class="glass-btn primary" style="width: 100%; font-size: 14px;" onclick="Music.ackTwoStepNotice()">${I18n.t('music.notice_ack')}</button>
+            </div>`;
+        host.appendChild(node);
+    },
+
+    ackTwoStepNotice() {
+        AppState.data.music.twoStepNoticeAck = true;
+        Utils.saveData();
+        const node = document.getElementById('musicTwoStepNotice');
+        if (node) node.remove();
     },
 
     _escHtml(s) {
@@ -205,25 +286,9 @@ const Music = {
         plotSel.innerHTML = `<option value="">${this._escHtml(I18n.t('music.plot_none'))}</option>` + plots.map(p =>
             `<option value="${p.id}">${this._escHtml(p.title || I18n.t('music.untitled'))}</option>`
         ).join('');
-        // 生成方式（记住上次的选择）
-        const engineSel = document.getElementById('musicEngine');
-        const lastEngine = AppState.data.music.lastEngine === 'minimax' ? 'minimax' : 'suno';
-        engineSel.innerHTML = this.ENGINES.map(e =>
-            `<option value="${e.value}"${e.value === lastEngine ? ' selected' : ''}>${this._escHtml(I18n.t(e.labelKey))}</option>`
-        ).join('');
-        engineSel.value = lastEngine;
-        engineSel.onchange = () => this._updateEngineNote();
-        this._updateEngineNote();
         // userPrompt
         document.getElementById('musicUserPrompt').value = '';
         document.getElementById('musicCreateModal').classList.add('active');
-    },
-
-    _updateEngineNote() {
-        const sel = document.getElementById('musicEngine');
-        const note = document.getElementById('musicGenStepsNote');
-        if (!sel || !note) return;
-        note.textContent = I18n.t(sel.value === 'suno' ? 'music.gen_steps_note_suno' : 'music.gen_steps_note');
     },
 
     closeCreateModal() {
@@ -235,14 +300,12 @@ const Music = {
         const songType = document.getElementById('musicSongType').value;
         const plotId = document.getElementById('musicPlotId').value || null;
         const userPrompt = document.getElementById('musicUserPrompt').value.trim();
-        const engine = document.getElementById('musicEngine').value === 'minimax' ? 'minimax' : 'suno';
-        AppState.data.music.lastEngine = engine;
 
         const song = {
             id: Utils.generateId(),
             title, // 空字符串表示等 LLM 自动命名
             songType,
-            engine,
+            engine: 'suno',
             plotId,
             userPrompt,
             lyrics: '',
@@ -268,22 +331,15 @@ const Music = {
     async _runPipeline(songId, opts = {}) {
         const fromStage = opts.fromStage || 'lyrics';
         const song = AppState.data.music.songs.find(s => s.id === songId);
-        // Suno 模式到曲风为止（音频在 Suno 那边做）
-        const stopAfter = this._engineOf(song) === 'suno' && !opts.stopAfter ? 'style' : opts.stopAfter; // 'lyrics' | 'style' | null/undefined（跑到底）
+        // 到曲风为止（音频在 Suno 那边做）
+        const stopAfter = opts.stopAfter || 'style'; // 'lyrics' | 'style'
         try {
             if (fromStage === 'lyrics') {
                 await this._generateLyrics(songId);
                 if (stopAfter === 'lyrics') return;
                 await this._generateStylePrompt(songId);
-                if (stopAfter === 'style') return;
-                await this._generateAudio(songId);
             } else if (fromStage === 'style') {
                 await this._generateStylePrompt(songId);
-                if (stopAfter === 'style') return;
-                await this._generateAudio(songId);
-            } else if (fromStage === 'audio') {
-                if (this._engineOf(song) === 'suno') return;
-                await this._generateAudio(songId);
             }
         } catch (e) {
             console.error('[Music pipeline]', e);
@@ -321,7 +377,7 @@ const Music = {
         const titleEmpty = !song.title;
 
         if (isInstrumental) {
-            // 纯音乐走 MiniMax is_instrumental，不需要歌词内容
+            // 纯音乐不需要歌词内容
             const lyrics = '[Instrumental]';
             const patch = { lyrics };
             if (titleEmpty) patch.title = song.userPrompt ? song.userPrompt.slice(0, 30) : (typeMeta.label || I18n.t('music.untitled'));
@@ -329,19 +385,32 @@ const Music = {
             return;
         }
 
+        // ── 第一步：制作人读作品资料，写依頼書（只有这一步看得到剧情和世界书）──
+        const briefParts = [this._briefSystemPrompt(typeMeta, song.songType, !titleEmpty), '', '[作品資料]'];
+        if (broadcast.worldSetting) briefParts.push(`World Setting: ${broadcast.worldSetting}`);
+        if (wbContext) briefParts.push(wbContext);
+        const timelineContext = this._buildStoryTimelineContext();
+        if (timelineContext) briefParts.push(timelineContext);
+        if (plot) {
+            briefParts.push('');
+            briefParts.push(`[Anchor Episode] この曲が流れる位置：「${plot.title || ''}」（上のタイムラインの中の一話）。その時点に立って考える。`);
+        }
+        if (song.userPrompt) {
+            briefParts.push('');
+            briefParts.push('[User Direction]');
+            briefParts.push(song.userPrompt);
+        }
+        const brief = (await Utils.callChatAPI(
+            [{ role: 'user', content: `${typeMeta.label || song.songType}の依頼書を書いてください。` }],
+            briefParts.join('\n')
+        )).trim();
+        if (!brief) throw new Error('歌词生成结果为空');
+
+        // ── 第二步：音乐人只看依頼書写词（不注入世界观、世界书、时间线、用户原话）──
         const sysParts = [
-            'You are a professional lyricist for anime/light novel original soundtrack songs.',
-            'Output complete song lyrics with section labels — supported tags include:',
-            '[Intro] [Verse] [Pre Chorus] [Chorus] [Bridge] [Outro] [Hook] [Interlude] [Build Up]',
-            '(use brackets exactly as written, e.g. "[Pre Chorus]" with a space, not a hyphen)',
-            'Each section followed by the actual lines (no extra explanation).',
-            'Length target: 250-700 Japanese characters total. Hard cap 3000 characters.',
+            'あなたは、アニメのタイアップ曲を依頼された J-POP のシンガーソングライターです。下の依頼書だけをもとに、自分の歌として歌詞を書きます。',
             '',
-            'CRITICAL — MiniMax 音乐合成引擎限制：',
-            '- 漢字に「（かな）」のような注音括弧を絶対つけないこと。合成エンジンは漢字と仮名の両方を読み上げてしまう。',
-            '  例：×「宇宙（そら）」 ○「そら」（最初からひらがなで書く）',
-            '- 当て字読みをさせたい場合：歌詞内では仮名で表記し、漢字を併記しない。',
-            '- 同様に、ルビ・括弧注釈・原語併記（English (英语) など）も禁止。',
+            ...this.LYRIC_FORMAT,
             ''
         ];
 
@@ -353,29 +422,10 @@ const Music = {
             sysParts.push('');
         }
 
-        sysParts.push('[Work Context]');
-        if (broadcast.worldSetting) sysParts.push(`World Setting: ${broadcast.worldSetting}`);
-        if (wbContext) sysParts.push(wbContext);
-
-        // 永远注入完整剧情时间线 — 让 AI 能综合整个 arc 写歌
-        // （角色歌 / ED / 完结纪念曲不应只围绕单集；选了 plot 也只是"发售锚点"，不是"内容素材"）
-        const timelineContext = this._buildStoryTimelineContext();
-        if (timelineContext) sysParts.push(timelineContext);
-
-        if (plot) {
-            sysParts.push('');
-            sysParts.push(`[Anchor Episode] This song emotionally anchors to: 「${plot.title || ''}」 — one episode within the timeline above.`);
-            sysParts.push('The anchor episode marks WHERE the song belongs in the arc, NOT its content scope.');
-            sysParts.push('For character songs, ED themes, image songs, or finale tributes: draw from the WHOLE arc and overall character impressions across all episodes — do NOT restrict yourself to the anchored episode.');
-        } else {
-            sysParts.push('');
-            sysParts.push('[Compositional Note] No specific episode anchor. Compose drawing from the entire arc — character impressions and overall story progression integrated across all episodes.');
-        }
-        sysParts.push('');
-        sysParts.push('[Song Specs]');
-        if (!titleEmpty) sysParts.push(`Title: ${song.title}`);
-        sysParts.push(`Type: ${typeMeta.label || song.songType}`);
-        sysParts.push(`Default Style Hint (for tone reference, not output): ${typeMeta.styleHint || ''}`);
+        sysParts.push('[依頼書]');
+        sysParts.push(`曲種：${typeMeta.label || song.songType}`);
+        if (!titleEmpty) sysParts.push(`タイトル：${song.title}`);
+        sysParts.push(brief);
         sysParts.push('');
         sysParts.push(...this.LYRIC_CRAFT.common);
         const typeCraft = this.LYRIC_CRAFT[song.songType];
@@ -383,13 +433,8 @@ const Music = {
             sysParts.push('');
             sysParts.push(...typeCraft);
         }
-        if (song.userPrompt) {
-            sysParts.push('');
-            sysParts.push('[User Direction] (takes priority over the guidance above when they conflict)');
-            sysParts.push(song.userPrompt);
-        }
         sysParts.push('');
-        sysParts.push('Write lyrics in Japanese (Chinese parenthetical hooks OK if natural). Section labels stay in English brackets. Output ONLY the requested format — no preface, no commentary.');
+        sysParts.push('Write lyrics in Japanese (a short English phrase is fine where it has a role). Square-bracket lines stay in English. Output ONLY the requested format — no preface, no commentary.');
 
         const systemPrompt = sysParts.join('\n');
         const userMsg = titleEmpty
@@ -413,6 +458,7 @@ const Music = {
         }
         patch.lyrics = lyrics;
         patch.lyricsTranslation = '';
+        patch.brief = brief;   // 这首歌的依頼書（重写歌词时会重新生成）
         this._setStage(songId, 'lyrics-done', patch);
     },
 
@@ -486,32 +532,24 @@ const Music = {
         const broadcast = AppState.data.broadcast || {};
         const plot = song.plotId ? (broadcast.plotProgress || []).find(p => p.id === song.plotId) : null;
 
-        const isSuno = this._engineOf(song) === 'suno';
-        const systemPrompt = isSuno ? this._sunoStyleSystemPrompt() : `You are a music director who picks musical style tags for songs.
-Your output is consumed by the MiniMax music_generation API as the "prompt" parameter.
-
-OUTPUT FORMAT — strict:
-- A single line of comma-separated English tags
-- 5 to 10 tags total
-- Order from broadest to most specific: genre, sub-genre, mood/era, instrumentation, vocal, tempo
-- NO sentences, NO explanation, NO line breaks. ONLY the comma-separated tags.
-
-EXAMPLES:
-"Anime ED, J-Pop, Acoustic, Melancholic, Female Vocal, Mid-tempo, Piano-led"
-"Anime OP, J-Rock, Energetic, Heroic, Male Vocal, Up-tempo, Electric Guitar, Drums"
-"Character Song, City-pop, Nostalgic, Female Vocal, Saxophone, Mid-tempo"
-"Instrumental OST, Orchestral, Cinematic, Tense, Strings, Brass, Slow"
-
-Now produce tags based on the inputs below. Do NOT echo the inputs.`;
+        const systemPrompt = this._sunoStyleSystemPrompt(!!typeMeta.isInstrumental);
 
         const userParts = [
             `Song type: ${typeMeta.label || song.songType}`,
             `Default hint: ${typeMeta.styleHint || ''}`,
             `Title: ${song.title}`
         ];
-        if (plot) userParts.push(`Linked plot tone: ${(plot.title || '')} — ${(plot.content || '').slice(0, 300)}`);
+        // 曲子的冷暖和走向：有依頼書就用里面的「温度と流れ」（和歌词同一个出处）；
+        // 没有依頼書的（纯音乐、旧歌）才退回用关联剧情的气氛
+        const temperature = (song.brief || '').split('\n').find(l => /^\s*温度と流れ/.test(l));
+        if (temperature) userParts.push(`Temperature and flow: ${temperature.replace(/^\s*温度と流れ\s*[:：]\s*/, '')}`);
+        else if (plot) userParts.push(`Linked plot tone: ${(plot.title || '')} — ${(plot.content || '').slice(0, 300)}`);
         if (song.userPrompt) userParts.push(`User direction: ${song.userPrompt}`);
-        if (song.lyrics) userParts.push(`Lyrics excerpt:\n${song.lyrics.slice(0, 400)}`);
+        if (song.lyrics && !typeMeta.isInstrumental) {
+            const cues = song.lyrics.split('\n').map(l => l.trim()).filter(l => /^\[[^\]]*:[^\]]*\]$/.test(l));
+            if (cues.length) userParts.push(`Section cues in the lyrics: ${cues.join(' ')}`);
+            userParts.push(`Lyrics excerpt:\n${song.lyrics.slice(0, 400)}`);
+        }
 
         const messages = [{ role: 'user', content: userParts.join('\n') }];
         let stylePrompt = (await Utils.callChatAPI(messages, systemPrompt)).trim();
@@ -522,22 +560,31 @@ Now produce tags based on the inputs below. Do NOT echo the inputs.`;
         this._setStage(songId, 'style-done', { stylePrompt });
     },
 
-    _sunoStyleSystemPrompt() {
-        return `You are a sound designer writing the "Style of Music" field for Suno.
+    // Suno「Style of Music」栏的生成提示（v2.298.0 按 Suno 现行版本重写）。
+    // 只写整首歌的声音；某一段的乐器进出（比如前奏）写在歌词栏的 [Intro: ...] 里，不写在这里。
+    _sunoStyleSystemPrompt(isInstrumental) {
+        return `You are a Japanese music producer writing the "Style of Music" field for Suno (Custom Mode).
 
 OUTPUT FORMAT — strict:
-- A single line of comma-separated English descriptors, roughly 120-250 characters
-- NO sentences, NO explanation, NO line breaks, NO artist or band names
-- The examples below only show the level of detail; choose what fits THIS song
+- ONE line of comma-separated English sonic descriptors, 200-400 characters in total.
+- No line breaks, no explanation, no quotation marks.
+- Never write the name of a real artist, band, composer or franchise: Suno rejects them. If the inputs name one as a reference, translate what makes their sound recognisable (groove, vocal timbre, guitar or synth tone, mix) into plain musical terms.
+- Describe only what is present. Do not write negatives such as "no drums": naming an instrument tends to summon it.
+- No story, no lyrics content, no quality buzzwords.
 
-MUST COVER, in this order:
-1. Main genre and fusion (e.g. "J-Pop, Electro-Swing fusion", "Symphonic Rock")
-2. Vocal texture (e.g. "Breathy female vocals", "Raspy male vocals", "Airy falsetto")
-3. Specific instruments (e.g. "Slap bass", "Glassy Rhodes", "Distorted 808", "Violin solo")
-4. Atmosphere / foley (e.g. "Vinyl crackle", "Lo-fi tape hiss", "Distant crowd ambience")
-5. Intro description (e.g. "Slow melodic piano intro", "Heavy drum fill intro")
+COVER THESE SIX LAYERS IN THIS ORDER (the first words carry the most weight):
+1. Scene and genre fusion — anchor it as Japanese music (J-Pop / J-Rock / anime-song context) unless the inputs say otherwise, then the specific blend.
+2. Tempo and groove — an approximate BPM and the rhythmic feel.
+3. ${isInstrumental
+            ? 'Write "Instrumental, no vocals" here.'
+            : 'Vocal — gender, register, texture (breath, grit, clarity) and delivery.'}
+4. Core instruments — three to five, each with a tone adjective.
+5. Mix and space — how close or wide, dry or reverberant, it sounds. Add tape, vinyl or lo-fi noise only when the song is explicitly retro or lo-fi.
+6. Dynamic arc — how the energy moves across the whole song, in a few words.
 
-Now produce the style line based on the inputs below. Do NOT echo the inputs.`;
+The song's "temperature and flow" and any [Intro: ...] / [Bridge: ...] cues in the lyrics are given below: stay consistent with them, but do not repeat section-level cues here.
+
+Now produce the single style line. Do NOT echo the inputs.`;
     },
 
     // 歌词翻译：点了才生成，存在 song.lyricsTranslation；日文界面不提供
@@ -556,7 +603,7 @@ Now produce the style line based on the inputs below. Do NOT echo the inputs.`;
             try {
                 const systemPrompt = [
                     `Translate the Japanese song lyrics below into ${target}.`,
-                    '- Keep every section tag such as [Verse] or [Chorus] unchanged on its own line.',
+                    '- Keep every square-bracketed line (section tags and arrangement cues such as [Chorus] or [Intro: ...], and the final [End]) exactly as written, in English, on its own line.',
                     '- Keep the line breaks one-to-one with the original: one translated line per original line.',
                     '- Translate the meaning naturally as lyrics; keep English lines as they are.',
                     '- Output ONLY the translation, no preface, no notes.'
@@ -585,87 +632,6 @@ Now produce the style line based on the inputs below. Do NOT echo the inputs.`;
         } catch (e) {
             Utils.showToast(I18n.t('music.copy_failed'));
         }
-    },
-
-    // ─── Sprint 4: MiniMax 音频生成 ──────────────────────────
-    async _generateAudio(songId) {
-        const song = AppState.data.music.songs.find(s => s.id === songId);
-        if (!song) throw new Error('song not found');
-        this._setStage(songId, 'audio-pending');
-
-        const tts = AppState.data.ttsConfig || {};
-        if (tts.provider !== 'minimax') {
-            throw new Error(I18n.t('music.err_minimax_provider'));
-        }
-        if (!tts.apiKey) throw new Error('MiniMax API Key 未配置');
-        const base = (typeof TTSSettings !== 'undefined')
-            ? TTSSettings.getMinimaxBase(tts.minimaxRegion, tts.minimaxCustomBase)
-            : 'https://api.minimaxi.com';
-
-        const typeMeta = this.SONG_TYPES.find(t => t.value === song.songType) || {};
-        const isInstrumental = !!typeMeta.isInstrumental;
-
-        const body = {
-            model: 'music-2.6',
-            prompt: song.stylePrompt || typeMeta.styleHint || 'Anime, Cinematic',
-            audio_setting: { sample_rate: 44100, bitrate: 256000, format: 'mp3' },
-            output_format: 'hex'
-        };
-        if (isInstrumental) {
-            body.is_instrumental = true;
-        } else {
-            // MiniMax music-2.6 lyrics 长度限制 [1, 3500]
-            let lyrics = song.lyrics || '';
-            if (!lyrics.trim()) throw new Error('歌词内容为空');
-            if (lyrics.length > 3500) lyrics = lyrics.slice(0, 3500);
-            body.lyrics = lyrics;
-        }
-
-        // 5 分钟 timeout
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 5 * 60 * 1000);
-        let res;
-        try {
-            res = await fetch(`${base}/v1/music_generation`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${tts.apiKey}`
-                },
-                body: JSON.stringify(body),
-                signal: ctrl.signal
-            });
-        } catch (e) {
-            if (e.name === 'AbortError') throw new Error(I18n.t('music.err_synth_timeout'));
-            throw e;
-        } finally {
-            clearTimeout(timer);
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-        const data = await res.json();
-        if (data.base_resp && data.base_resp.status_code !== 0) {
-            throw new Error(data.base_resp.status_msg || 'MiniMax 楽曲合成失败');
-        }
-        // 严格按 API schema：data.data.{audio, status}，status === 2 表示已完成（1=合成中）
-        const musicData = data.data || {};
-        if (musicData.status !== undefined && musicData.status !== 2) {
-            throw new Error(`音乐合成未完成（status=${musicData.status}），请稍后从「楽曲のみ再生成」重试`);
-        }
-        const hex = musicData.audio;
-        if (!hex || typeof hex !== 'string') throw new Error('音频数据为空（响应结构异常）');
-
-        // hex → Uint8Array → Blob
-        const bytes = new Uint8Array(hex.length / 2);
-        for (let i = 0; i < hex.length; i += 2) bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
-        const blob = new Blob([bytes], { type: 'audio/mp3' });
-
-        // 落到 PerigeeAudio store（复用 TTSEngine）
-        const audioId = `music:${song.id}`;
-        if (typeof TTSEngine === 'undefined') throw new Error('TTSEngine 未加载');
-        await TTSEngine.storeAudio(audioId, blob);
-
-        this._setStage(songId, 'done', { audioId });
-        Utils.showToast(I18n.t('t.music_generated', {title: song.title}));
     },
 
     // ─── 详情视图 ────────────────────────────────────────────
@@ -760,7 +726,6 @@ Now produce the style line based on the inputs below. Do NOT echo the inputs.`;
                     ${isFinalStage ? `
                         <button onclick="Music.regenerate('${song.id}', 'lyrics')" class="glass-btn" style="font-size: 12px;">${I18n.t('music.btn_regen_lyrics')}</button>
                         <button onclick="Music.regenerate('${song.id}', 'style')"  class="glass-btn" style="font-size: 12px;">${I18n.t(isSuno ? 'music.btn_regen_style_suno' : 'music.btn_regen_style')}</button>
-                        ${isSuno ? '' : `<button onclick="Music.regenerate('${song.id}', 'audio')"  class="glass-btn" style="font-size: 12px;">${I18n.t('music.btn_regen_audio')}</button>`}
                     ` : ''}
                     <button onclick="Music.deleteSong('${song.id}')" class="glass-btn" style="font-size: 12px; color: #ef4444; border-color: #ef4444;">${I18n.t('music.btn_delete')}</button>
                 </div>
@@ -790,9 +755,7 @@ Now produce the style line based on the inputs below. Do NOT echo the inputs.`;
     regenerate(songId, fromStage) {
         const song = AppState.data.music.songs.find(s => s.id === songId);
         if (!song) return;
-        const confirmKey = fromStage === 'lyrics' ? 'music.confirm_regen_lyrics'
-            : fromStage === 'style' ? 'music.confirm_regen_style'
-            : 'music.confirm_regen_audio';
+        const confirmKey = fromStage === 'lyrics' ? 'music.confirm_regen_lyrics' : 'music.confirm_regen_style';
         if (!confirm(I18n.t(confirmKey, { title: song.title }))) return;
         this._runPipeline(songId, { fromStage });
     },

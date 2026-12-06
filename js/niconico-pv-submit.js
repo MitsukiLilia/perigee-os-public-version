@@ -127,6 +127,11 @@ Object.assign(Niconico, {
     // 何も指し示すものが無いのに見出しだけ出るのは骨架として不自然なため。手書き脚本にも同じ包みが掛かる
     // （_pvSubmit がここを通すだけで、AIにおまかせ経由かどうかは問わない）
     _pvWrapPromptForSubmit(prompt, opts) {
+        // MiniMax H3 格式（v2.303.0）：官方格式里没有【素材指代】【负向控制】，素材由 subject_definitions 定义、
+        // 画风已写进风格开场——这两层都不加，只在参考格式带了分镜图时把它们补进定义
+        if (typeof VideoGen !== 'undefined' && VideoGen.h3Kind && VideoGen.h3Kind(prompt)) {
+            return this._pvWrapH3PromptForSubmit(prompt, opts);
+        }
         // frameShots（六期 P1 review）：实际带上的分镜图各自对应的镜头号（按参考图顺序）。中途删过某张时不再是 1〜F 连号，
         // 逐张写「图K：镜头n」才不会指错；仍是 1〜F 连号时用一行区间写法。frameCount 只作向后兼容（无 frameShots 时按连号处理）
         const { assetLines = [], hasAudio = false, audioSeconds = 0, artStyleKey = '', frameCount = 0 } = opts || {};
@@ -154,6 +159,35 @@ Object.assign(Niconico, {
         let negLine = '【负向控制】不要字幕、不要额外的画面文字';
         if (hasAudio) negLine += '；不要额外 bgm，音乐以音频1 为准';
         lines.push(negLine);
+        return lines.join('\n');
+    },
+
+    // H3 参考格式 + 分镜图：<Picture K>（K = 立绘数 + 第几张分镜图，与投稿时参考图的顺序、Seedance 那边的图K同一套）
+    // 补进 subject_definitions 段末，retention_analysis 段末补对应一行。标记选 weak_reference（ref-en §4.1：只保留
+    // 构图·氛围这类大致的相似）——分镜图是生图模型按分镜画的草图，要的是视角、人物摆位和色调，不是逐像素的首帧。
+    // 纯文字格式（三段）没有这些段，原样返回（分镜图在 _pvSubmit 里已经不随它送出）
+    _pvWrapH3PromptForSubmit(prompt, opts) {
+        const { assetLines = [], frameCount = 0 } = opts || {};
+        const frameShots = (opts && Array.isArray(opts.frameShots)) ? opts.frameShots : Array.from({ length: frameCount }, (_, i) => i + 1);
+        const text = String(prompt || '').trim();
+        if (VideoGen.h3Kind(text) !== 'ref' || frameShots.length === 0) return text;
+        const k0 = (assetLines || []).length + 1;
+        const defLines = frameShots.map((n, i) => `<Picture ${k0 + i}> is a storyboard reference for [Shot ${n}], defining its composition, subject placement, and color tone.`);
+        const retLines = frameShots.map((n, i) => `<Picture ${k0 + i}> (storyboard reference for [Shot ${n}]): weak_reference - only the composition, subject placement, and color tone of [Shot ${n}] follow it.`);
+        const FIELD = /^(subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:/;
+        const lines = text.split('\n');
+        const insertAfterSection = (name, add) => {
+            const at = lines.findIndex(l => new RegExp('^' + name + '\\s*:').test(l));
+            if (at < 0) return false;
+            let end = at + 1;
+            while (end < lines.length && !FIELD.test(lines[end])) end++;
+            let pos = end;
+            while (pos > at + 1 && !lines[pos - 1].trim()) pos--;   // 段尾的空行留在新行之后
+            lines.splice(pos, 0, ...add);
+            return true;
+        };
+        insertAfterSection('subject_definitions', defLines);
+        insertAfterSection('retention_analysis', retLines);
         return lines.join('\n');
     },
 
@@ -244,7 +278,9 @@ Object.assign(Niconico, {
                 }
             }
             // 镜头号（映射行用）跟 blobId 同一次拍下——分两处各读一遍 _pvFrames 的话，中间隔着软闸弹窗，两份可能对不上
-            const frameSnap = modelInfo.ref ? (this._pvFrames || []).filter(f => f.blobId).map(f => ({ blobId: f.blobId, n: f.shot.n })) : [];
+            // H3 纯文字格式（三段）没有定义参考图的地方——分镜图不随这种分镜送出（按钮那边也已置灰）
+            const h3TextScript = VideoGen.h3Kind && VideoGen.h3Kind(prompt) === 'text';
+            const frameSnap = (modelInfo.ref && !h3TextScript) ? (this._pvFrames || []).filter(f => f.blobId).map(f => ({ blobId: f.blobId, n: f.shot.n })) : [];
             const frameBlobIds = frameSnap.map(f => f.blobId);
             const submitRefImgIds = refImgIds.concat(frameBlobIds);
             // B（六期 P1）：立绘+分镜图合计不能超过当前模型的参考图上限——画廊选择器只卡立绘自己的张数，
@@ -372,7 +408,7 @@ Object.assign(Niconico, {
     _renderGenCard(task) {
         const isError = task.status === 'failed' || task.status === 'expired';
         const statusText = this._pvStatusText(task.status);
-        const titleText = this._escHtml(VideoGen.promptBody(task.prompt).slice(0, 24));
+        const titleText = this._escHtml(VideoGen.promptSnippet(task.prompt, 24));
 
         if (isError) {
             return `
@@ -457,19 +493,21 @@ Object.assign(Niconico, {
 
         const video = {
             id: videoId,
-            title: pk.title || VideoGen.promptBody(task.prompt).slice(0, 20) || I18n.t('nico.detail_title_default', '動画'),
+            title: pk.title || VideoGen.promptSnippet(task.prompt, 20) || I18n.t('nico.detail_title_default', '動画'),
             titleTl: pk.titleTl || null,
             uploaderName: ch ? ch.name : I18n.t('nico.pv_default_uploader', '公式チャンネル'),
             channelId: task.channelId || null,
-            genre: 'anime',
+            // 公式アカウントで告知する PV は公式の動画（アニメ）、告知しないものは同人PV
+            genre: task.tweetAccountId ? 'anime' : 'doujin_pv',
             emoji: '🎬',
             tags: pk.tags || [],
             description: pk.description || '',
             descTl: pk.descTl || null,
-            // views/commentCount/mylists は _generateVideos の落库形态（数値）に合わせる。pk側はLLM出力の文字列 or フォールバックの数値、どちらも parseInt で吸収
-            views: parseInt(pk.views, 10) || 1000,
-            commentCount: parseInt(pk.commentCount, 10) || 0,
-            mylists: parseInt(pk.mylists, 10) || 0,
+            // views/commentCount/mylists は _generateVideos の落库形态（数値）に合わせる。pk側はLLM出力の文字列 or フォールバックの数値、
+            // どちらも Utils.parseCount で吸収（「45,200」のような千位区切りでも 45 にならない）
+            views: Utils.parseCount(pk.views) || 1000,
+            commentCount: Utils.parseCount(pk.commentCount) || 0,
+            mylists: Utils.parseCount(pk.mylists) || 0,
             duration,
             uploadedAt: Date.now(),
             videoBlobId,   // ← 真動画マーク（真プレイヤー判定・削除カスケードに使う）
@@ -500,6 +538,7 @@ Object.assign(Niconico, {
             });
         });
         if (allComments.length) n.comments[videoId] = allComments;
+        video.commentCount = Math.max(video.commentCount, allComments.length);
 
         Utils.saveData();
         if (AppState.currentScreen === 'niconico' && this.currentTab === 'new') this._renderCurrentTab();
@@ -516,6 +555,7 @@ Object.assign(Niconico, {
         const v = (n.videos || []).find(x => x.videoBlobId === videoBlobId);
         if (!v) return;   // 動画は既に削除済み
 
+        const oldTitle = v.title;
         if (pk.title) v.title = pk.title;
         if (pk.titleTl) v.titleTl = pk.titleTl;
         if (pk.description) v.description = pk.description;
@@ -547,6 +587,18 @@ Object.assign(Niconico, {
             if (!n.comments[v.id]) n.comments[v.id] = [];
             n.comments[v.id].push(...extra);
             v.commentCount = (v.commentCount || 0) + extra.length;
+        }
+        // 数字も埋め直す（占位入库時は再生 1000・マイリスト 0 のままだった）。コメント数は一覧の件数を下回らない
+        const views = Utils.parseCount(pk.views);
+        if (views > 0) v.views = views;
+        const mylists = Utils.parseCount(pk.mylists);
+        if (mylists >= 0) v.mylists = mylists;
+        const cc = Utils.parseCount(pk.commentCount);
+        if (cc >= 0) v.commentCount = Math.max(cc, (n.comments[v.id] || []).length);
+
+        // 占位のまま出ていた告知ツイートを本物の文面に差し替える（発推そのものは _onSucceeded が占位で済ませている）
+        if (typeof Twitter !== 'undefined' && Twitter.applyPVTweetBackfill) {
+            try { Twitter.applyPVTweetBackfill(v, pk, oldTitle); } catch (e) { console.warn('[Niconico] PV tweet backfill failed', e); }
         }
 
         Utils.saveData();

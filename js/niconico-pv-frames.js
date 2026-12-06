@@ -18,8 +18,10 @@ Object.assign(Niconico, {
     // body 为该镜头到下一镜头前的文本，去掉「使用的素材」那一行（其它内容原样保留，包括「最后姿态定格」一行——
     // 分镜图的镜头内容提示词要靠它判定「最具代表性的一瞬」）。「使用的素材」行本身描述的是图N映射关系，
     // 图K的引用其它 bullet（比如①主体外观指代）里同样会写，不会因为去掉这一行就丢失
-    _pvParseShots(text) {
+    _pvParseShots(text, duration) {
         const str = text || '';
+        // MiniMax H3 格式（v2.303.0）走另一套解析：[Shot N] 是切点不是区间
+        if (typeof VideoGen !== 'undefined' && VideoGen.h3Kind && VideoGen.h3Kind(str)) return this._pvParseH3Shots(str, duration);
         const headerRe = /镜头\s*(\d+)\s*[（(]\s*(\d+)\s*[-~〜～–—－]\s*(\d+)\s*秒\s*[）)]/g;
         const heads = [];
         let m;
@@ -32,6 +34,60 @@ Object.assign(Niconico, {
             const raw = str.slice(h.end, segEnd);
             const body = raw.split('\n').filter(line => !/^\s*[-*•・]?\s*使用的素材/.test(line)).join('\n').trim();
             return { n: h.n, a: h.a, b: h.b, body };
+        });
+    },
+
+    // H3 格式：镜头正文只在 integrated_multimodal_description（纯文字格式）或 detailed_description（参考格式）里，
+    // 到下一个字段为止。[Shot 1] 从 0 秒开始，[Shot N] 的起点是它的「At MM:SS.mmm」，终点是下一个切点或总时长
+    // （duration 不传时读表单的时长下拉）。参考格式里还要把镜头正文用到的 <Subject N> 按 subject_definitions
+    // 换算回 <Picture K>（= 第 K 张参考图），给分镜图生成取立绘用：结果放在 shot.figNums
+    _pvParseH3Shots(str, duration) {
+        const fieldRe = /^(subject_definitions|summary|retention_analysis|detailed_description|integrated_multimodal_description|overall_soundscape|non_diegetic_music)\s*:/gm;
+        const fields = {};
+        const marks = [];
+        let fm;
+        while ((fm = fieldRe.exec(str))) marks.push({ name: fm[1], start: fm.index, bodyStart: fm.index + fm[0].length });
+        marks.forEach((mk, i) => { fields[mk.name] = str.slice(mk.bodyStart, i + 1 < marks.length ? marks[i + 1].start : str.length); });
+        const desc = fields.detailed_description != null ? fields.detailed_description : (fields.integrated_multimodal_description || '');
+
+        // <Subject N> → 定义里提到的 <Picture K>
+        const subjectPics = {};
+        (fields.subject_definitions || '').split('\n').forEach(line => {
+            const sm = line.match(/^\s*<Subject (\d+)>/);
+            if (!sm) return;
+            const pics = [];
+            const pr = /<Picture (\d+)>/g;
+            let pm;
+            while ((pm = pr.exec(line))) { const k = parseInt(pm[1], 10); if (!pics.includes(k)) pics.push(k); }
+            subjectPics[sm[1]] = pics;
+        });
+
+        let total = parseFloat(duration);
+        if (!(total > 0)) {
+            const el = (typeof document !== 'undefined') ? document.getElementById('nicoPvDuration') : null;
+            total = el ? (parseFloat(el.value) || 0) : 0;
+        }
+        const headRe = /\[Shot\s*(\d+)\]\s*(?:At\s+(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*,?)?/g;
+        const heads = [];
+        let m;
+        while ((m = headRe.exec(desc))) {
+            const n = parseInt(m[1], 10);
+            const at = (m[2] != null) ? (parseInt(m[2], 10) * 60 + parseFloat(m[3])) : (heads.length === 0 ? 0 : null);
+            heads.push({ n, at, start: m.index, end: m.index + m[0].length });
+        }
+        return heads.map((h, i) => {
+            const next = heads[i + 1];
+            const a = h.at != null ? h.at : (i > 0 && heads[i - 1].at != null ? heads[i - 1].at : 0);
+            const b = (next && next.at != null) ? next.at : (total > a ? total : a);
+            const body = desc.slice(h.end, next ? next.start : desc.length).trim();
+            const figNums = [];
+            const lr = /<(Subject|Picture) (\d+)>/g;
+            let lm;
+            while ((lm = lr.exec(body))) {
+                const ks = lm[1] === 'Picture' ? [parseInt(lm[2], 10)] : (subjectPics[lm[2]] || []);
+                ks.forEach(k => { if (!figNums.includes(k)) figNums.push(k); });
+            }
+            return { n: h.n, a, b, body, figNums };
         });
     },
 
@@ -61,6 +117,7 @@ Object.assign(Niconico, {
                 <button class="glass-btn mini" id="nicoPvFramesClearBtn" onclick="Niconico._pvClearFrames()" disabled>${I18n.t('nico.pv_frames_clear_btn', '清空分镜图')}</button>
                 <span class="nico-pv-frames-progress" id="nicoPvFramesProgress" style="display:none;"></span>
             </div>
+            <p class="nico-pv-hint" id="nicoPvFramesH3Hint" style="display:none;">${I18n.t('nico.pv_frames_h3_text_hint', 'H3 向けの絵コンテは、立ち絵か参考音声がある時（参考形式）だけ絵コンテ画像を使えます')}</p>
         </div>`;
     },
 
@@ -76,8 +133,13 @@ Object.assign(Niconico, {
         const modelSel = document.getElementById('nicoPvModel');
         const modelInfo = this._pvModelInfo(modelSel ? modelSel.value : '');
         const promptEl = document.getElementById('nicoPvPrompt');
-        const shots = this._pvParseShots(promptEl ? promptEl.value : '');
-        btn.disabled = !(modelInfo.ref && shots.length > 0);
+        const text = promptEl ? promptEl.value : '';
+        const shots = this._pvParseShots(text);
+        // H3 纯文字格式（三段）里没有定义参考图的地方，分镜图送过去会成为未定义的参考——置灰并说明原因
+        const h3Text = typeof VideoGen !== 'undefined' && VideoGen.h3Kind && VideoGen.h3Kind(text) === 'text';
+        btn.disabled = !(modelInfo.ref && shots.length > 0) || h3Text;
+        const hint = document.getElementById('nicoPvFramesH3Hint');
+        if (hint) hint.style.display = h3Text ? 'block' : 'none';
     },
 
     // 縮略图 + 進捗 + 各ボタンの disabled 状態をまとめて再描画。CLAUDE.md「生成类按钮并发防呆」铁律：
@@ -174,6 +236,10 @@ Object.assign(Niconico, {
             const shots = this._pvParseShots(text);
             if (shots.length === 0) {
                 Utils.showToast(I18n.t('nico.pv_frames_no_shots', '未解析到镜头，请先写好分镜脚本'));
+                return;
+            }
+            if (VideoGen.h3Kind && VideoGen.h3Kind(text) === 'text') {
+                Utils.showToast(I18n.t('nico.pv_frames_h3_text_hint', 'H3 向けの絵コンテは、立ち絵か参考音声がある時（参考形式）だけ絵コンテ画像を使えます'));
                 return;
             }
             const modelSel = document.getElementById('nicoPvModel');
@@ -325,7 +391,8 @@ Object.assign(Niconico, {
     // 的「图${i+1}」编号是同一套）。K 超出当前 _pvRefImgIds 范围（脚本写超了、或后来减少了参考图）就跳过，
     // 不让整个镜头的生成因此失败——figNums/blobs 保持一一对应，方便 _pvBuildFramePrompt 报「第几张=图K」
     async _pvResolveShotRefBlobs(shot) {
-        const rawFigNums = this._pvShotFigNums(shot && shot.body);
+        // H3 参考格式的镜头在解析时已经把 <Subject N>/<Picture K> 换算成图K（shot.figNums）
+        const rawFigNums = (shot && Array.isArray(shot.figNums)) ? shot.figNums : this._pvShotFigNums(shot && shot.body);
         const ids = this._pvRefImgIds || [];
         const figNums = [];
         const blobs = [];

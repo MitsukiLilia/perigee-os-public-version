@@ -250,12 +250,17 @@ const PixivComments = {
             ? (AppState.data.twitterData?.fanFriends || []).find(f => f.id === comment.npcId)
             : null;
         const name = isMine ? me.name : (comment.author || '');
+        // 只有名册里对得上的同人作者，头像和名字才可点进主页；自己的评论和对不上的保持纯展示
+        const authorLink = fan ? PixivNovel._authorLinkAttr(fan.id) : '';
         let avatarHtml;
         if (isMine && me.avatarImage) {
             avatarHtml = `<div class="pixiv-comment-avatar"><img src="${_esc(me.avatarImage)}" alt=""></div>`;
+        } else if (fan && fan.avatarImage) {
+            // 推特那边给这位作者传过头像的话，评论区用同一张
+            avatarHtml = `<div class="pixiv-comment-avatar"${authorLink}><img src="${_esc(fan.avatarImage)}" alt=""></div>`;
         } else {
             const bg = isMine ? me.avatarColor : (fan?.avatarColor || PixivNovel._hashColor(name));
-            avatarHtml = `<div class="pixiv-comment-avatar" style="background:${_esc(bg)}">${_esc((name || '?')[0].toUpperCase())}</div>`;
+            avatarHtml = `<div class="pixiv-comment-avatar"${authorLink} style="background:${_esc(bg)}">${_esc((name || '?')[0].toUpperCase())}</div>`;
         }
         const isLoading = !!comment._loading;
         // 真 pixiv app 评论下的「翻訳を見る」：原生 <details> 折叠、纯 DOM 展开不重建评论区（同推特 tw-tl-block 的做法）
@@ -270,7 +275,7 @@ const PixivComments = {
         return `<div class="pixiv-comment-row${isLoading ? ' pixiv-comment-row-loading' : ''}">
             ${avatarHtml}
             <div class="pixiv-comment-body">
-                <div class="pixiv-comment-name">${_esc(name)}</div>
+                <div class="pixiv-comment-name">${authorLink ? `<span${authorLink}>${_esc(name)}</span>` : _esc(name)}</div>
                 <div class="pixiv-comment-text">${_esc(comment.content)}</div>
                 ${tlHtml}
                 ${footHtml}
@@ -363,7 +368,7 @@ ${worldContext ? `\n【作品世界の文脈】\n${worldContext}\n` : ''}
 ${Utils.PROMPTS.infoAccessRule()}
 【コメント欄のルール（最重要）】
 - コメントするのは一般の読者・同人ファンのみ。公式関係者・公式NPC・声優・スタッフはpixivのコメント欄には一切登場しない（ここはファンの空間）
-- 1件は短め（5〜60字が中心、最長でも3行）。悲鳴・感想・尊さの叫び・軽い考察・次話待ち・作者への感謝など、テンションも長さもばらけさせる
+- 1件は短め（5〜60字が中心、最長でも3行）。悲鳴・感想・尊さの叫び・${novel.isSerial ? '次話待ち・' : ''}作者への感謝など、テンションも長さもばらけさせる
 - 口調・言い回し・絵文字の癖を1件ごとに変えること。今のpixivコメント欄の空気で自然に——特定のスラングを機械的に繰り返さない
 - 本文の展開に触れるのはOK。ただし未公開設定の暗示は禁止（上の情報アクセス制限に従う）
 ${doujinNames.length ? `- 以下の既存の同人書き手が最大2件までコメントに現れてもよい（それ以外は新しい読者のハンドルネームを作る）: ${doujinNames.join('、')}` : ''}
@@ -373,7 +378,7 @@ ${doujinNames.length ? `- 以下の既存の同人書き手が最大2件まで�
 AUTHOR: 読者のハンドルネーム
 CONTENT: コメント本文
 TRANSLATION: CONTENTの中国語（簡体字）翻訳、1行
-REPLY_TO: 2   ←任意。このコメントが上からN番目のコメントへの返信である場合のみ付ける
+REPLY_TO: N   ←任意。このコメントが上からN番目のコメントへの返信である場合のみ、Nをその番号に置き換えて付ける
 
 合計8〜12件。うち0〜3件はREPLY_TO付きの返信にすること。AUTHOR・CONTENTは日本語のみ（中国語はTRANSLATION行だけ）。`;
     },
@@ -383,16 +388,20 @@ REPLY_TO: 2   ←任意。このコメントが上からN番目のコメント�
             ? PixivNovel._chapterPlainText(ch.content)
             : String(ch.content || '').replace(/<[^>]*>/g, '');
         const tags = (novel.tags || []).join('、');
+        // 短篇不标「シリーズ 第N話」（否则读者会喊等下一话）；
+        // ch.synopsis 是给续章用的内部梗概（带情绪转折点），不给评论区——读者看的是正文，不是梗概
+        const workLine = novel.isSerial
+            ? `シリーズ「${novel.title}」 第${chIdx + 1}話「${ch.title || ''}」`
+            : `「${novel.title}」（読み切り）`;
         return `【作品情報】
-シリーズ「${novel.title}」 第${chIdx + 1}話「${ch.title || ''}」 作者: ${novel.author || '匿名'}
+${workLine} 作者: ${novel.author || '匿名'}
 タグ: ${tags || 'なし'}
 ♡ ${ch.hearts || 0}
-${ch.synopsis ? `あらすじ: ${ch.synopsis}` : ''}
 
-【この話の本文】
+【${novel.isSerial ? 'この話の本文' : '本文'}】
 ${plain.slice(0, 6000)}
 
-上記の話のコメント欄を生成してください。`;
+上記の${novel.isSerial ? '話' : '作品'}のコメント欄を生成してください。`;
     },
 
     // ===== 「コメントを読み込む」：伪装成加载动作的按需生成（一次性、落盘持久）=====
@@ -505,7 +514,8 @@ ${plain.slice(0, 6000)}
             : null;
         let responder;   // { name, npcId, isAuthor }
         if (target && target.from !== 'me' && target.author) {
-            responder = { name: target.author, npcId: target.npcId || null, isAuthor: false };
+            // 回的是「作者的回复」时，回复者仍是作者本人（旧版一律当成读者）
+            responder = { name: target.author, npcId: target.npcId || null, isAuthor: !!target.isOpReply };
         } else if (!novel.isUserCreated && novel.author) {
             responder = { name: novel.author, npcId: novel.author_npc_id || null, isAuthor: true };
         } else {
@@ -527,7 +537,7 @@ ${plain.slice(0, 6000)}
         Utils.saveData();
         this._refreshSection();
 
-        const replyRaw = await this._generateReply(novel, ch, chIdx, responder, myComment.content).catch(() => null);
+        const replyRaw = await this._generateReply(novel, ch, chIdx, responder, myComment.content, target).catch(() => null);
         const { content: replyText, translation: replyTl } = this._splitReplyTranslation(replyRaw);
 
         // 生成期间数据可能已变化（章节被重写=chapter 对象整个换掉）→ 重新取
@@ -565,16 +575,27 @@ ${plain.slice(0, 6000)}
     },
 
     // ===== 回复 prompt：短小、不塞梗词清单（给方向不给词——lofter 先例）=====
-    _generateReply(novel, ch, chIdx, responder, playerText) {
+    // target：玩家回复的那条 NPC 评论（玩家直接评论作品时为 null）
+    _generateReply(novel, ch, chIdx, responder, playerText, target) {
         const fan = responder.npcId
             ? (AppState.data.twitterData?.fanFriends || []).find(f => f.id === responder.npcId)
             : null;
+        const where = novel.isSerial ? `「${novel.title}」第${chIdx + 1}話「${ch.title || ''}」` : `「${novel.title}」`;
         const whoDesc = responder.isAuthor
-            ? `あなたはpixivで同人小説を投稿している書き手「${responder.name}」です。${fan?.bio ? `プロフィール: ${fan.bio}。` : ''}これはあなたの作品「${novel.title}」第${chIdx + 1}話「${ch.title || ''}」のコメント欄です。`
-            : `あなたはpixivの読者「${responder.name}」です。${fan?.bio ? `プロフィール: ${fan.bio}。` : ''}「${novel.title}」第${chIdx + 1}話のコメント欄で、あなたのコメントに返信が付きました。`;
+            ? `あなたはpixivで同人小説を投稿している書き手「${responder.name}」です。${fan?.bio ? `プロフィール: ${fan.bio}。` : ''}これはあなたの作品${where}のコメント欄です。`
+            : `あなたはpixivの読者「${responder.name}」です。${fan?.bio ? `プロフィール: ${fan.bio}。` : ''}${where}のコメント欄で、あなたのコメントに返信が付きました。`;
+        // 回复者要知道这一章写了什么、自己原来说了什么，否则只能泛泛而谈
+        const plain = (typeof PixivNovel !== 'undefined' && PixivNovel._chapterPlainText)
+            ? PixivNovel._chapterPlainText(ch.content)
+            : String(ch.content || '').replace(/<[^>]*>/g, '');
+        const ownComment = (target && target.content) ? `あなたが先に書いたコメント:「${String(target.content).slice(0, 200)}」\n` : '';
         const prompt = `${whoDesc}
-相手のコメント:「${(playerText || '').slice(0, 200)}」
-pixivのコメント欄らしい自然な日本語で、5〜60字の返信を1件だけ書いてください。
+
+【${novel.isSerial ? 'この話の本文' : '本文'}】
+${plain.slice(0, 3000)}
+
+${ownComment}相手のコメント:「${(playerText || '').slice(0, 200)}」
+pixivのコメント欄らしい自然な日本語で、5〜60字の返信を1件だけ書いてください。本文に書かれていない出来事や設定は持ち出さないこと。
 ${responder.isAuthor ? '同人書き手が読者のコメントに返信する、親しみのある口調で。' : '読者同士の気軽な口調で。'}
 【鉄則】1行目から返信本文だけを日本語で書く（引用符・名前・プレフィックス不要）。そのあと改行して「TRANSLATION: 」に続けて返信本文の中国語（簡体字）翻訳を1行で付ける。`;
         const _overrideCfg = AppState.data.pixivData?.settings?.apiOverride;
@@ -582,7 +603,7 @@ ${responder.isAuthor ? '同人書き手が読者のコメントに返信する�
             [{ role: 'user', content: prompt }],
             null,
             _overrideCfg?.enabled ? _overrideCfg : null,
-            { temperature: 1.0, maxTokens: 1000 }
+            { temperature: 1.0, maxTokens: 4000 }   // 1000 时思考可能吃满额度、回复为空后被静默删除
         );
     }
 };

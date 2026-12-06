@@ -176,7 +176,10 @@ const Niconico = {
     // ===== 新着動画タブ =====
     renderNewVideos(container) {
         const n = this._ensureData();
-        const videos = (n.videos || []).slice().reverse();
+        // 投稿日時の新しい順（同時刻は後から入った方が上）。生成分の投稿日時は少しずつずらしてあるので、配列順とは限らない
+        const videos = (n.videos || []).map((v, i) => [v, i])
+            .sort((a, b) => ((b[0].uploadedAt || 0) - (a[0].uploadedAt || 0)) || (b[1] - a[1]))
+            .map(x => x[0]);
         // PV投稿の生成中タスクを占位卡として最前に挿入（Task 8）
         const genTasks = (typeof VideoGen !== 'undefined' ? VideoGen.tasks() : []).slice().reverse();
         const genCardsHtml = genTasks.map(t => this._renderGenCard(t)).join('');
@@ -322,7 +325,7 @@ const Niconico = {
             const videoCount = (n.videos || []).filter(v => v.channelId === ch.id).length;
             return `
             <div class="nico-channel-card" onclick="Niconico.openChannel('${ch.id}')">
-                <div class="nico-channel-avatar" style="background:${ch.avatarColor || '#e8530e'}">${this._escHtml(ch.avatarEmoji || ch.name.charAt(0))}</div>
+                <div class="nico-channel-avatar" style="background:${this._safeColor(ch.avatarColor)}">${this._escHtml(ch.avatarEmoji || ch.name.charAt(0))}</div>
                 <div class="nico-channel-info">
                     <div class="nico-channel-name">${isFollowed ? '★ ' : ''}${this._escHtml(ch.name)}${ch.official ? `<span class="nico-channel-badge-official">${I18n.t('nico.channel_official_badge', '公式')}</span>` : ''}</div>
                     <div class="nico-channel-meta">${I18n.t('nico.subscribers_short', { n: this._fmtNum(ch.subscriberCount || 0), videos: videoCount })}</div>
@@ -451,7 +454,7 @@ const Niconico = {
 
             ${channel ? `
             <div class="nico-detail-uploader" onclick="Niconico.openChannel('${channel.id}')">
-                <div class="nico-channel-avatar-sm" style="background:${channel.avatarColor || '#e8530e'}">${this._escHtml(channel.avatarEmoji || channel.name.charAt(0))}</div>
+                <div class="nico-channel-avatar-sm" style="background:${this._safeColor(channel.avatarColor)}">${this._escHtml(channel.avatarEmoji || channel.name.charAt(0))}</div>
                 <span>${this._escHtml(channel.name)}</span>
             </div>` : `
             <div class="nico-detail-uploader">
@@ -553,7 +556,7 @@ const Niconico = {
 
         content.innerHTML = `
         <div class="nico-channel-header">
-            <div class="nico-channel-avatar-lg" style="background:${ch.avatarColor || '#e8530e'}">${this._escHtml(ch.avatarEmoji || ch.name.charAt(0))}</div>
+            <div class="nico-channel-avatar-lg" style="background:${this._safeColor(ch.avatarColor)}">${this._escHtml(ch.avatarEmoji || ch.name.charAt(0))}</div>
             <div class="nico-channel-header-info">
                 <h2 class="nico-channel-header-name">${this._escHtml(ch.name)}</h2>
                 <div class="nico-channel-header-stats">${I18n.t('nico.subscribers_format', { n: this._fmtNum(ch.subscriberCount || 0), videos: videos.length })}</div>
@@ -610,26 +613,59 @@ const Niconico = {
 
     async _doGenerate(type) {
         this.closeGenerateModal();
-        try {
-            switch (type) {
-                case 'channels': await this._generateChannels(); break;
-                case 'videos': await this._generateVideos(); break;
-                case 'rankings': await this._generateRankings(); break;
+        // 连点防呆：同一时间只跑一个生成（视频/频道各算一次请求，重复点会重复落库、动向也发两次）
+        await Utils.withLock('nico_generate', async () => {
+            try {
+                switch (type) {
+                    case 'channels': await this._generateChannels(); break;
+                    case 'videos': await this._generateVideos(); break;
+                    case 'rankings': await this._generateRankings(); break;
+                }
+            } catch (e) {
+                console.error('[Niconico] Generation error:', e);
+                Utils.showToast(I18n.t('t.nico_gen_error', '⚠️ 生成エラー: ') + e.message, 4000);
             }
-        } catch (e) {
-            console.error('[Niconico] Generation error:', e);
-            Utils.showToast(I18n.t('t.nico_gen_error', '⚠️ 生成エラー: ') + e.message, 4000);
-        }
+        }, () => Utils.showToast(I18n.t('t.nico_busy', '生成中です…')));
     },
+
+    // 世界観：掲示板向けの規則・NPC への議論指示を含まない中立口径（WorldContext.get の opts.audience。雑誌・Melonbooks と同じもの）
+    _worldContext() {
+        if (typeof Forum !== 'undefined' && Forum.getWorldContext) return Forum.getWorldContext({ audience: 'magazine' });
+        return AppState.data.broadcast.worldSetting || '';
+    },
+
+    // アバター背景色：#RGB / #RRGGBB だけ通す。AI 出力をそのまま style 属性に入れない（旧データの不正値も描画時にここで落とす）
+    _safeColor(c) {
+        return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(String(c || '').trim()) ? String(c).trim() : '#e8530e';
+    },
+
+    // UPLOADER 行 → 登録済みチャンネル。【】や末尾の（emoji）・(〜) を書き写してきても名前だけで照合する
+    _matchChannel(rawUploader) {
+        const channels = this._ensureData().channels || [];
+        const raw = String(rawUploader || '').trim();
+        if (!raw) return null;
+        const exact = channels.find(c => c.name === raw);
+        if (exact) return exact;
+        const bare = raw.replace(/^【([\s\S]*)】$/, '$1').replace(/\s*[（(][^（()）]*[）)]\s*$/, '').trim();
+        return channels.find(c => c.name === bare) || null;
+    },
+
+    _VIDEO_KEYS: ['TITLE', 'UPLOADER', 'GENRE', 'EMOJI', 'TAGS', 'DESCRIPTION', 'VIEWS', 'COMMENTS_COUNT', 'MYLISTS', 'DURATION',
+        'DANMAKU_1', 'DANMAKU_2', 'DANMAKU_3', 'DANMAKU_4', 'DANMAKU_5', 'COMMENT_1', 'COMMENT_2', 'COMMENT_3', 'TITLE_TL', 'DESC_TL'],
+    _CHANNEL_KEYS: ['NAME', 'EMOJI', 'COLOR', 'DESCRIPTION', 'SUBSCRIBERS'],
 
     // ===== AI生成: 動画 =====
     async _generateVideos() {
         Utils.showToast(I18n.t('t.nico_generating_videos', '⏳ 動画生成中...'));
         const n = this._ensureData();
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
-        const channelList = (n.channels || []).map(c => `${c.name}（${c.avatarEmoji}）`).join('、');
+        const worldContext = this._worldContext();
+        // 投稿者がどんな人かが分かるように、名前だけでなく公式かどうか・規模・紹介文も渡す
+        const channelList = (n.channels || []).map(c => {
+            const desc = String(c.description || '').replace(/\s+/g, ' ').slice(0, 70);
+            return `- 【${c.name}】${c.official ? '公式チャンネル' : '個人の投稿者'}・登録者${this._fmtNum(c.subscriberCount || 0)}${desc ? `：${desc}` : ''}`;
+        }).join('\n');
         const existingTitles = (n.videos || []).slice(-40).map(v => v.title).join('、');  // 只取最近40条去重、防 prompt 无上限膨胀
+        const genreList = this._GENRE_KEYS.map(k => `${k}=${this._GENRES_JA[k]}`).join('、');
 
         const systemPrompt = `あなたはニコニコ動画のコンテンツをシミュレートするAIです。
 以下の作品世界に基づいて、リアルなニコニコ動画の投稿情報を生成してください。
@@ -637,7 +673,7 @@ const Niconico = {
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントなど具体的な作品情報を捏造しないこと。一般的なアニメ関連コンテンツとして生成すること）'}
 ${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3) : ''}
+${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3, { excludeSource: 'niconico' }) : ''}
 
 ## 登録済みチャンネル
 ${channelList || '（なし — 投稿者名を自由に設定してよい）'}
@@ -650,72 +686,72 @@ ${existingTitles || '（なし）'}
 
 ---VIDEO---
 TITLE: 動画タイトル
-UPLOADER: 投稿者名（既存チャンネルがあればそこから選択）
-GENRE: utatte|mad|game|vtuber|odotte|vocaloid|cooking|doujin_pv|anime|music|other
+UPLOADER: 投稿者名（登録済みチャンネルから選ぶ場合は【】の中の名前だけをそのまま書く）
+GENRE: utatte|mad|game|vtuber|odotte|vocaloid|cooking|doujin_pv|anime|music|other のどれか1つ（${genreList}）
 EMOJI: 動画を象徴する絵文字1つ
-TAGS: タグ1,タグ2,タグ3,タグ4
-DESCRIPTION: 動画説明文（50〜100字）
-VIEWS: 再生数（数値）
-COMMENTS_COUNT: コメント数（数値）
-MYLISTS: マイリスト数（数値）
+TAGS: タグを半角カンマ区切りで3〜6個
+DESCRIPTION: 動画説明文
+VIEWS: 再生数（カンマなしの半角整数）
+COMMENTS_COUNT: コメント数（カンマなしの半角整数）
+MYLISTS: マイリスト数（カンマなしの半角整数）
 DURATION: M:SS形式
 DANMAKU_1: 弾幕コメント1
 DANMAKU_2: 弾幕コメント2
 DANMAKU_3: 弾幕コメント3
 DANMAKU_4: 弾幕コメント4
 DANMAKU_5: 弾幕コメント5
-COMMENT_1: 通常コメント1（投稿者名:コメント内容）
-COMMENT_2: 通常コメント2（投稿者名:コメント内容）
-COMMENT_3: 通常コメント3（投稿者名:コメント内容）
+COMMENT_1: 通常コメント1（視聴者名:コメント内容）
+COMMENT_2: 通常コメント2（視聴者名:コメント内容）
+COMMENT_3: 通常コメント3（視聴者名:コメント内容）
 TITLE_TL: TITLEの中国語（簡体字）翻訳
 DESC_TL: DESCRIPTIONの中国語（簡体字）翻訳
 
 ## ルール
 - 3〜5本の動画を生成すること
-- ジャンルは歌ってみた、MAD、ゲーム実況、VTuber切り抜き、踊ってみた、VOCALOID、料理、同人PV等を混ぜること
-- タイトルはニコニコ動画のノリで（【】や☆を使うなど）
-- 弾幕コメントはニコニコのノリで短く（草、888、ここすき、うぽつ等）
-- 再生数は100〜500000の範囲でリアルに
-- コメント数は再生数の1〜5%程度
-- マイリスト数はコメント数の10〜50%程度
-- 作品世界のキャラ名・設定を積極的に反映すること
+- ジャンルは一つに偏らせず、ニコニコ動画にある様々なジャンルを混ぜること
+- タイトルの付け方、説明文の長さと書き方は、投稿者とジャンルごとに変えること
+- 弾幕コメントは、その動画を見ながら画面に流す短い反応。その動画の内容に対する反応にすること
+- 通常コメントは、感想・ツッコミ・補足など、弾幕より少し長い文章。視聴者名は投稿者とは別の、視聴者のハンドルネーム
+- 再生数・コメント数・マイリスト数は、ジャンルと投稿者の規模に見合った、動画ごとにばらつきのある数字にすること（再生数は100〜500000の範囲）
+- 作品世界のキャラ名・設定は、その動画の内容に関係する範囲で反映すること
+- 公式チャンネルには公式が配信・告知する動画（PV・予告・本編の切り抜きなど）だけを割り当て、ファンの二次創作や実況などは個人の投稿者の動画にすること
 - 既存動画タイトルと重複しないこと
 - 🚫 設定にないストーリーを捏造するな`;
 
         const messages = [{ role: 'user', content: 'ニコニコ動画のコンテンツを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
 
-        const videos = this._parseVideos(response);
+        const videos = this._parseVideos(response || '');
         if (videos.length === 0) {
             throw new Error('動画が生成されませんでした');
         }
 
+        const now = Date.now();
         videos.forEach(v => {
-            const channel = (n.channels || []).find(c => c.name === v.uploaderName);
+            const channel = this._matchChannel(v.uploaderName);
             const videoId = Utils.generateId();
+            const views = Utils.parseCount(v.views);
+            const commentCount = Utils.parseCount(v.commentCount);
+            const mylists = Utils.parseCount(v.mylists);
             const videoObj = {
                 id: videoId,
                 title: v.title || 'untitled',
                 titleTl: v.titleTl || null,
                 description: v.description || '',
                 descTl: v.descTl || null,
-                uploaderName: v.uploaderName || '名無し投稿者',
+                uploaderName: channel ? channel.name : (v.uploaderName || '名無し投稿者'),
                 channelId: channel ? channel.id : null,
                 genre: v.genre || 'other',
                 tags: v.tags || [],
                 emoji: v.emoji || '🎬',
                 duration: v.duration || '3:00',
-                views: parseInt(v.views) || Math.floor(Math.random() * 50000),
-                commentCount: parseInt(v.commentCount) || 0,
-                mylists: parseInt(v.mylists) || 0,
-                uploadedAt: Date.now() - Math.floor(Math.random() * 86400000 * 7)
+                views: views > 0 ? views : Math.floor(Math.random() * 50000),
+                commentCount: commentCount > 0 ? commentCount : 0,
+                mylists: mylists > 0 ? mylists : 0,
+                // 新着は新しい順に並ぶので、今回の分は最近 1 日以内に散らす（旧：7 日以内 → 一番上に「6日前」が出ていた）
+                uploadedAt: now - Math.floor(Math.random() * 86400000)
             };
             n.videos.push(videoObj);
-
-            // チャンネルの動画数を更新
-            if (channel) {
-                channel.videoCount = (channel.videoCount || 0) + 1;
-            }
 
             // 弾幕コメントと通常コメントを保存
             const allComments = [];
@@ -740,6 +776,8 @@ DESC_TL: DESCRIPTIONの中国語（簡体字）翻訳
             if (allComments.length > 0) {
                 n.comments[videoId] = allComments;
             }
+            // 上の数字と下のコメント一覧の件数が食い違わないように（AI の数字が実件数より小さいことがある）
+            videoObj.commentCount = Math.max(videoObj.commentCount, allComments.length);
         });
 
         Utils.saveData();
@@ -756,8 +794,7 @@ DESC_TL: DESCRIPTIONの中国語（簡体字）翻訳
 
     // ===== AI生成: チャンネル =====
     async _generateChannels() {
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
         Utils.showToast(I18n.t('t.nico_generating_channels', '⏳ チャンネル生成中...'));
         const n = this._ensureData();
         const existingChannels = (n.channels || []).map(c => c.name).join('、');
@@ -768,7 +805,7 @@ DESC_TL: DESCRIPTIONの中国語（簡体字）翻訳
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントなど具体的な作品情報を捏造しないこと。一般的なアニメ関連コンテンツとして生成すること）'}
 ${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3) : ''}
+${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(3, { excludeSource: 'niconico' }) : ''}
 
 ## 既存チャンネル（重複禁止）
 ${existingChannels || '（なし）'}
@@ -779,35 +816,42 @@ ${existingChannels || '（なし）'}
 ---CHANNEL---
 NAME: チャンネル名
 EMOJI: チャンネルアイコン絵文字1つ
-COLOR: アバター背景色（#hex）
-DESCRIPTION: チャンネル紹介文（50〜100字）
-SUBSCRIBERS: 登録者数（数値）
+COLOR: アバター背景色（#から始まる6桁の16進カラーコード）
+DESCRIPTION: チャンネル紹介文
+SUBSCRIBERS: 登録者数（カンマなしの半角整数）
 
 ## ルール
 - 2〜3チャンネルを生成すること
-- チャンネル名はニコニコらしい名前（歌い手、実況者、MAD職人、VTuberっぽい名前など）
-- 紹介文はニコニコのチャンネルページにありそうな雰囲気で
-- 登録者数は100〜100000の範囲でリアルに
-- 作品世界に関連した活動内容にすること
+- 歌い手・実況者・MAD職人・VTuberなど、ニコニコで活動する個人の投稿者として、活動ジャンルがそれぞれ違うチャンネルにすること
+- 名前の付け方、紹介文の長さと書き方は、投稿者ごとに差をつけること
+- 登録者数は100〜100000の範囲で、規模にばらつきを持たせること
+- 作品世界に関連した活動をしていること（この作品専門のチャンネルでも、普段の活動の延長でこの作品の動画も投稿しているチャンネルでもよい）
 - 既存チャンネルと名前が重複しないこと
 - 🚫 設定にないストーリーを捏造するな`;
 
         const messages = [{ role: 'user', content: 'ニコニコ動画チャンネルを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
 
-        const channels = this._parseChannels(response);
+        // 名前の重複は手動追加と同じく弾く（既存・同じ回の中とも）——重名だと動画が常に先頭のチャンネルに紐づいてしまう
+        const taken = new Set((n.channels || []).map(c => c.name));
+        const channels = this._parseChannels(response || '').filter(c => {
+            if (taken.has(c.name)) return false;
+            taken.add(c.name);
+            return true;
+        });
         if (channels.length === 0) {
             throw new Error('チャンネルが生成されませんでした');
         }
 
         channels.forEach(c => {
+            const subs = Utils.parseCount(c.subscribers);
             n.channels.push({
                 id: Utils.generateId(),
                 name: c.name || 'unnamed',
                 description: c.description || '',
                 avatarEmoji: c.emoji || '📺',
-                avatarColor: c.color || this._AVATAR_COLORS[Math.floor(Math.random() * this._AVATAR_COLORS.length)],
-                subscriberCount: parseInt(c.subscribers) || Math.floor(Math.random() * 10000),
+                avatarColor: /^#[0-9a-fA-F]{6}$/.test(c.color || '') ? c.color : this._AVATAR_COLORS[Math.floor(Math.random() * this._AVATAR_COLORS.length)],
+                subscriberCount: subs > 0 ? subs : Math.floor(Math.random() * 10000),
                 videoCount: 0,
                 createdAt: Date.now()
             });
@@ -853,96 +897,104 @@ SUBSCRIBERS: 登録者数（数値）
         const v = (n.videos || []).find(x => x.id === videoId);
         if (!v) return;
 
-        Utils.showToast(I18n.t('t.nico_generating_comments', '⏳ コメント生成中...'));
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
-        const existingComments = (n.comments[videoId] || []).slice(-50).map(c => c.text).join('、');  // 只取最近50条去重、防 prompt 无上限膨胀
+        // 连点防呆：同一视频的追加请求只跑一个（重复点会重复落库、コメント数も二重に加算）
+        await Utils.withLock('nico_more_comments_' + videoId, async () => {
+            try {
+                Utils.showToast(I18n.t('t.nico_generating_comments', '⏳ コメント生成中...'));
+                const worldContext = this._worldContext();
+                const recent = (n.comments[videoId] || []).slice(-50);  // 只取最近50条去重、防 prompt 无上限膨胀
+                const isDanmaku = c => !c.authorName && !!c.timestamp;
+                const danmakuTexts = recent.filter(isDanmaku).map(c => c.text).join(' / ');
+                const commentTexts = recent.filter(c => !isDanmaku(c)).map(c => c.text).join(' / ');
 
-        const systemPrompt = `あなたはニコニコ動画のコメント欄をシミュレートするAIです。
+                const ch = this._getChannel(v.channelId);
+                const isAudioDrama = v.type === 'audio-drama';
+                const uploaderLine = isAudioDrama
+                    ? `雑誌記事の音声ドラマ版（投稿：${v.uploaderName || ''}）`
+                    : ch ? `${ch.name}（${ch.official ? '公式チャンネル' : '個人の投稿者'}）` : (v.uploaderName || '');
+                const genreLine = isAudioDrama ? '音声ドラマ' : (this._GENRES_JA[v.genre] || v.genre);
+
+                const systemPrompt = `あなたはニコニコ動画のコメント欄をシミュレートするAIです。
 以下の動画に対するリアルなコメントを生成してください。
 
 ## 作品世界の情報
-${worldContext || '（世界観未設定）'}
+${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントなど具体的な作品情報を捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 
 ## 動画情報
 タイトル: ${v.title}
-ジャンル: ${this._GENRES_JA[v.genre] || v.genre}
-説明: ${v.description || ''}
+投稿者: ${uploaderLine}
+ジャンル: ${genreLine}
+${isAudioDrama ? '' : `長さ: ${v.duration || ''}\n`}説明: ${String(v.description || '').slice(0, 200)}
 タグ: ${(v.tags || []).join(', ')}
 
-## 既存コメント（重複を避けること）
-${existingComments || '（なし）'}
+## 既存コメント（同じ内容を繰り返さないこと）
+弾幕: ${danmakuTexts || '（なし）'}
+コメント: ${commentTexts || '（なし）'}
 
 ## 出力形式（厳守）
-各コメントを1行ずつ出力。弾幕コメントとテキストコメントを混ぜる。
-フォーマット: DANMAKU:コメント本文 または COMMENT:投稿者名:コメント本文
+各コメントを1行ずつ出力。弾幕コメントとテキストコメントを混ぜる。行頭に番号や記号を付けないこと。
+フォーマット: DANMAKU:コメント本文 または COMMENT:視聴者名:コメント本文
 
 ## ルール
 - 5〜8件のコメントを生成すること
-- 弾幕コメントはニコニコのノリで短く（草、888、ここすき、うぽつ、キタ━━━等）
-- テキストコメントは感想、考察、ネタなど
-- ニコニコ動画のコメント文化を反映すること
-- 作品世界のキャラ名やネタを積極的に使うこと
+- 弾幕コメントは、この動画を見ながら画面に流す短い反応
+- テキストコメントは、感想・ツッコミ・補足など、弾幕より少し長い文章
+- コメントの話題はこの動画の内容に沿わせること。作品世界のキャラ名やネタは、この動画に関係する範囲で使うこと
 - 🚫 設定にないストーリーを捏造するな`;
 
-        const messages = [{ role: 'user', content: `「${v.title}」のコメントを生成してください。` }];
-        const response = await Utils.callChatAPI(messages, systemPrompt);
+                const messages = [{ role: 'user', content: `「${v.title}」のコメントを生成してください。` }];
+                const response = await Utils.callChatAPI(messages, systemPrompt);
+                const newComments = this._parseMoreComments(response || '', v.duration);
 
-        const lines = response.split('\n').filter(l => l.trim());
-        const newComments = [];
+                if (newComments.length === 0) {
+                    Utils.showToast(I18n.t('t.nico_comments_failed', '⚠️ コメント生成に失敗しました'));
+                    return;
+                }
 
-        lines.forEach(line => {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('DANMAKU:')) {
-                newComments.push({
+                if (!n.comments[videoId]) n.comments[videoId] = [];
+                n.comments[videoId].push(...newComments);
+
+                // コメント数を更新（上の数字が下の一覧の件数より小さくならないように）
+                v.commentCount = Math.max((v.commentCount || 0) + newComments.length, n.comments[videoId].length);
+
+                Utils.saveData();
+                Utils.showToast(I18n.t('t.nico_comments_added', {n: newComments.length}));
+
+                // 動画詳細画面なら再描画
+                if (AppState.currentScreen === 'niconico-detail' && this.currentVideoId === videoId) {
+                    this.renderVideoDetail();
+                }
+            } catch (e) {
+                console.error('[Niconico] Comment generation error:', e);
+                Utils.showToast(I18n.t('t.nico_gen_error', '⚠️ 生成エラー: ') + (e && e.message || e), 4000);
+            }
+        }, () => Utils.showToast(I18n.t('t.nico_busy', '生成中です…')));
+    },
+
+    // 追加コメントの出力 → コメント配列。行頭の番号・箇条書き記号・**強調**、全角コロン、小文字の前缀も受ける。本文が空の行は捨てる
+    _parseMoreComments(raw, duration) {
+        const out = [];
+        String(raw || '').split('\n').forEach(line => {
+            const m = line.match(/^\s*(?:[-*・•]\s*|\d+[.)．、]\s*)?\**(DANMAKU|COMMENT)\**\s*[:：]\s*\**\s*([\s\S]*)$/i);
+            if (!m) return;
+            const rest = m[2].trim();
+            if (!rest) return;
+            if (m[1].toUpperCase() === 'DANMAKU') {
+                out.push({
                     id: Utils.generateId(),
                     authorName: '',
-                    text: trimmed.replace('DANMAKU:', '').trim(),
-                    timestamp: this._randomTimestamp(v.duration),
+                    text: rest,
+                    timestamp: this._randomTimestamp(duration),
                     color: this._DANMAKU_COLORS[Math.floor(Math.random() * this._DANMAKU_COLORS.length)]
                 });
-            } else if (trimmed.startsWith('COMMENT:')) {
-                const rest = trimmed.replace('COMMENT:', '').trim();
-                const colonIdx = rest.indexOf(':');
-                if (colonIdx > 0) {
-                    newComments.push({
-                        id: Utils.generateId(),
-                        authorName: rest.substring(0, colonIdx).trim(),
-                        text: rest.substring(colonIdx + 1).trim(),
-                        timestamp: '',
-                        color: null
-                    });
-                } else {
-                    newComments.push({
-                        id: Utils.generateId(),
-                        authorName: '匿名',
-                        text: rest,
-                        timestamp: '',
-                        color: null
-                    });
-                }
+            } else {
+                const c = Utils.splitAuthorText(rest, '匿名');
+                if (!c.text) return;
+                out.push({ id: Utils.generateId(), authorName: c.author, text: c.text, timestamp: '', color: null });
             }
         });
-
-        if (newComments.length === 0) {
-            Utils.showToast(I18n.t('t.nico_comments_failed', '⚠️ コメント生成に失敗しました'));
-            return;
-        }
-
-        if (!n.comments[videoId]) n.comments[videoId] = [];
-        n.comments[videoId].push(...newComments);
-
-        // コメント数を更新
-        v.commentCount = (v.commentCount || 0) + newComments.length;
-
-        Utils.saveData();
-        Utils.showToast(I18n.t('t.nico_comments_added', {n: newComments.length}));
-
-        // 動画詳細画面なら再描画
-        if (AppState.currentScreen === 'niconico-detail' && this.currentVideoId === videoId) {
-            this.renderVideoDetail();
-        }
+        return out;
     },
 
     // ===== ユーザーコメント投稿 =====
@@ -1333,15 +1385,14 @@ ${existingComments || '（なし）'}
     },
 
     // ===== パーサー: 動画 =====
+    // フィールド名は _VIDEO_KEYS のものだけを区切りとして認める（説明文中の「BGM: 〜」行で切れない）。説明文と訳は複数行可
     _parseVideos(raw) {
-        const blocks = raw.split('---VIDEO---').filter(b => b.trim());
+        const blocks = String(raw || '').split('---VIDEO---').filter(b => b.trim());
         const videos = [];
 
         blocks.forEach(block => {
-            const get = (key) => {
-                const match = block.match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
-                return match ? match[1].trim() : '';
-            };
+            const f = Utils.parseKeyedFields(block, this._VIDEO_KEYS, ['DESCRIPTION', 'DESC_TL']);
+            const get = (key) => f[key] || '';
 
             const title = get('TITLE');
             if (!title) return;
@@ -1356,18 +1407,14 @@ ${existingComments || '（なし）'}
             for (let i = 1; i <= 3; i++) {
                 const c = get(`COMMENT_${i}`);
                 if (c) {
-                    const colonIdx = c.indexOf(':');
-                    if (colonIdx > 0) {
-                        comments.push({ author: c.substring(0, colonIdx).trim(), text: c.substring(colonIdx + 1).trim() });
-                    } else {
-                        comments.push({ author: '匿名', text: c });
-                    }
+                    const sp = Utils.splitAuthorText(c, '匿名');
+                    if (sp.text) comments.push(sp);
                 }
             }
 
-            const tagsStr = get('TAGS');
             const genre = get('GENRE');
             const validGenres = this._GENRE_KEYS;
+            const duration = get('DURATION');
 
             videos.push({
                 title,
@@ -1375,13 +1422,13 @@ ${existingComments || '（なし）'}
                 uploaderName: get('UPLOADER'),
                 genre: validGenres.includes(genre) ? genre : 'other',
                 emoji: get('EMOJI') || '🎬',
-                tags: tagsStr ? tagsStr.split(',').map(t => t.trim()).filter(Boolean) : [],
+                tags: Utils.splitTags(get('TAGS')),
                 description: get('DESCRIPTION'),
                 descTl: get('DESC_TL') || null,
                 views: get('VIEWS'),
                 commentCount: get('COMMENTS_COUNT'),
                 mylists: get('MYLISTS'),
-                duration: get('DURATION') || '3:00',
+                duration: /^\d{1,3}:\d{2}(:\d{2})?$/.test(duration) ? duration : '3:00',
                 danmaku,
                 comments
             });
@@ -1392,14 +1439,12 @@ ${existingComments || '（なし）'}
 
     // ===== パーサー: チャンネル =====
     _parseChannels(raw) {
-        const blocks = raw.split('---CHANNEL---').filter(b => b.trim());
+        const blocks = String(raw || '').split('---CHANNEL---').filter(b => b.trim());
         const channels = [];
 
         blocks.forEach(block => {
-            const get = (key) => {
-                const match = block.match(new RegExp(`^${key}:\\s*(.+)$`, 'm'));
-                return match ? match[1].trim() : '';
-            };
+            const f = Utils.parseKeyedFields(block, this._CHANNEL_KEYS, ['DESCRIPTION']);
+            const get = (key) => f[key] || '';
 
             const name = get('NAME');
             if (!name) return;
@@ -1453,14 +1498,15 @@ ${existingComments || '（なし）'}
         return `${m}:${ss}`;
     },
 
+    // duration は M:SS か H:MM:SS。1 時間以上の動画は H:MM:SS で返す
     _randomTimestamp(duration) {
         if (!duration) return '0:00';
-        const parts = duration.split(':');
-        const totalSec = (parseInt(parts[0]) || 0) * 60 + (parseInt(parts[1]) || 0);
+        const totalSec = String(duration).split(':').reduce((acc, p) => acc * 60 + (parseInt(p, 10) || 0), 0);
         if (totalSec <= 0) return '0:00';
         const randSec = Math.floor(Math.random() * totalSec);
-        const m = Math.floor(randSec / 60);
+        const h = Math.floor(randSec / 3600);
+        const m = Math.floor((randSec % 3600) / 60);
         const s = String(randSec % 60).padStart(2, '0');
-        return `${m}:${s}`;
+        return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
     }
 };

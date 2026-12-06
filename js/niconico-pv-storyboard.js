@@ -60,6 +60,26 @@ Object.assign(Niconico, {
         realistic: '写实·3D CG画风：真实材质与体积光、符合物理规律的阴影与反光，不要赛璐璐式的平涂色块，不要2D手绘线稿感'
     },
 
+    // H3 写法用的画风锚英文版（v2.303.0）：key 与 _PV_ART_STYLES 一一对应、意思逐条对齐。H3 官方要求结构正文写英文，
+    // 画风写进 [Shot 1] 前的风格开场（参考格式）或 [Shot 1] 开头（纯文字格式）。'' 不指定 = 查不到 = 不注入
+    _PV_ART_STYLES_EN: {
+        cel: 'Japanese anime key-animation, cel-shaded 2D style: flat color fills, clean line art, simple layered shading; absolutely no 2.5D or 3D rendering, no realistic materials or volumetric light',
+        flat: 'Flat illustration style: single-tone color fills, minimal or no shading layers, clean vector-like edges; no photorealistic materials, no detailed brushstroke texture',
+        painterly: 'Impasto and watercolor painting style: visible brushstrokes and paint texture, soft color transitions; no cel-style flat color fills, no sharp clean vector edges',
+        realistic: 'Realistic 3D CG style: real materials and volumetric light, physically plausible shadows and reflections; no cel-style flat color fills, no 2D hand-drawn line art'
+    },
+
+    // H3 <d> 里的语言标签（官方写法 <d>[Japanese] …</d>）
+    _PV_H3_LANG_TAGS: { ja: 'Japanese', zh: 'Chinese', en: 'English' },
+
+    // 分镜写法（v2.303.0）：'seedance'（原有的中文分镜）/ 'h3'（MiniMax H3 官方格式）。表单上的下拉默认跟渠道走
+    // （_pvOnModelChange 里按 provider 灌值），用户手改以手改为准。DOM 不在（表单没开、测试桩）时按 seedance——
+    // 与这个选项出现之前的行为一致
+    _pvGetBoardStyle() {
+        const el = document.getElementById('nicoPvBoardStyle');
+        return (el && el.value === 'h3') ? 'h3' : 'seedance';
+    },
+
     // AIにおまかせ・seedText 三態のしきい値（二期）：400字は「この尺（15秒PV基準）では原作全文を
     // 映像化しきれない」水準の目安（丁寧に描けるのはワンシーン程度）であり、同時に「方向性」用途の
     // 短文にも十分な余地を残すために選んだ境界値。この値未満は加筆で尺を満たす方向性、以上は選段の対象
@@ -270,7 +290,13 @@ Object.assign(Niconico, {
                     ? '不要添加说明文或标题，只输出分镜正文（第一行“选定场面：〜”、第二行“概述：〜”与结尾的“整体氛围：〜”一行是格式的一部分，必须保留）。'
                     : '不要添加说明文或标题，只输出分镜正文（开头的“概述：〜”一行与结尾的“整体氛围：〜”一行是格式的一部分，必须保留）。';
 
-                const systemPrompt = `你是这部番剧的${directorIdentity}。你不是撰写提示词的助手，而是基于以下作品世界、实际负责画面判断的主创。请为视频生成AI撰写分镜（多个镜头的演出台本）。分镜的画面·动作·运镜描述一律用中文书写；「」内的台词·旁白一律用${langInfo.name}书写。
+                // 分镜写法（v2.303.0）：选 H3 时走官方格式的另一份提示词；Seedance 的提示词文本一字不动
+                const boardStyle = this._pvGetBoardStyle();
+                const systemPrompt = boardStyle === 'h3' ? this._pvBuildH3StoryboardPrompt({
+                    directorIdentity, seedText, isExcerptMode, duration, dialogueLang, langInfo, artStyleKey,
+                    refImgIds, charRefs, refAudio, lyrics, lyricsPromptText, hasLyrics,
+                    lyricsTimed: !!lyricsTimedRuleExtra, styleCardTexts, styleMenuRule, rhythmSection, eventLimit
+                }) : `你是这部番剧的${directorIdentity}。你不是撰写提示词的助手，而是基于以下作品世界、实际负责画面判断的主创。请为视频生成AI撰写分镜（多个镜头的演出台本）。分镜的画面·动作·运镜描述一律用中文书写；「」内的台词·旁白一律用${langInfo.name}书写。
 
 ## 作品世界信息
 ${worldContext || '（世界观未设定——不得捏造角色名·CP·故事事件等具体作品信息。按一般的动画PV来构成）'}
@@ -303,10 +329,13 @@ ${showcaseRule}${handInteractionRule}- 🚫 不得捏造设定中不存在的角
 
                 const messages = [{ role: 'user', content: '请写分镜。' }];
                 let raw = (await Utils.callChatAPI(messages, systemPrompt) || '').trim();
+                if (boardStyle === 'h3') raw = this._pvStripFence(raw);
 
                 if (polish) {
                     if (label) label.textContent = I18n.t('nico.pv_ai_polishing', '推敲中…');
-                    raw = await this._pvPolishStoryboard(raw, { duration, hasAssets, assetLines, hasLyrics, lyrics: lyricsPromptText, charBudget, isExcerptMode, seedText, langInfo, artStyleAnchor });
+                    raw = boardStyle === 'h3'
+                        ? await this._pvPolishH3Storyboard(raw, { duration, refImgIds, charRefs, refAudio, hasLyrics, lyrics: lyricsPromptText, isExcerptMode, seedText, dialogueLang, langInfo, artStyleKey })
+                        : await this._pvPolishStoryboard(raw, { duration, hasAssets, assetLines, hasLyrics, lyrics: lyricsPromptText, charBudget, isExcerptMode, seedText, langInfo, artStyleAnchor });
                 }
 
                 textarea.value = raw;
@@ -365,5 +394,183 @@ ${storyboard}`;
         const messages = [{ role: 'user', content: '请检品。' }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
         return (raw || '').trim() || storyboard;   // 空应答保底不变
+    },
+
+    // ===== MiniMax H3 写法（v2.303.0） =====
+    // 依据 MiniMax 官方 skill「h3-prompt-writing」（docs/h3-official/：base-en.txt = 纯文字三段格式 T2VA，
+    // ref-en.txt = 参考格式六段 Ref2VA；调研汇总 docs/2026-12-05-MiniMax-H3-官方提示词写法调研.md）。
+    // H3 渠道送参考图的 role 是 reference_image（主体参考、不是首帧），参考音声是 reference_audio——
+    // 所以「有立绘/参考插画 或 有参考音声」= 参考格式，两样都没有 = 纯文字格式。首帧/首尾帧三种模式不做。
+
+    // 模型偶尔把整份分镜包进代码围栏——H3 格式开头必须是字段名，围栏会让投稿包装和分镜图解析认不出来
+    _pvStripFence(text) {
+        const t = String(text || '').trim();
+        const m = t.match(/^```[a-zA-Z]*\s*\n([\s\S]*?)\n?```\s*$/);
+        return m ? m[1].trim() : t;
+    },
+
+    // 参考格式里素材的说明行：第 N 张参考图 = <Picture N>（与投稿时 content 数组的顺序、分镜图的图K编号同一套），
+    // 参考音声 = <Audio 1>。角色名只给模型认人用，正文里不许写（沿用原有规则）
+    _pvH3AssetLines(refImgIds, charRefs) {
+        return (refImgIds || []).map((id, i) => {
+            const ref = (charRefs || []).find(c => c.blobId === id);
+            return (ref && ref.name)
+                ? `<Picture ${i + 1}>：${ref.name}的立绘（只用来定义这个角色的外貌）`
+                : `<Picture ${i + 1}>：用户提供的参考插画（按画面内容判断它定义的是人物、场景还是风格）`;
+        });
+    },
+
+    _pvBuildH3StoryboardPrompt(ctx) {
+        const {
+            directorIdentity, seedText, isExcerptMode, duration, dialogueLang, langInfo, artStyleKey,
+            refImgIds, charRefs, refAudio, lyricsPromptText, hasLyrics, lyricsTimed,
+            styleCardTexts, styleMenuRule, rhythmSection, eventLimit
+        } = ctx;
+        // 世界观用中立口径（不带论坛规则和写给论坛 NPC 的讨论指示）——杂志·Melonbooks·Niconico 生成同一口径
+        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext({ audience: 'magazine' }) : (AppState.data.broadcast.worldSetting || '');
+        const langTag = this._PV_H3_LANG_TAGS[dialogueLang] || 'Japanese';
+        const anchorEn = this._PV_ART_STYLES_EN[artStyleKey] || '';
+        const assetLines = this._pvH3AssetLines(refImgIds, charRefs);
+        const hasAudio = !!refAudio;
+        const isRef = assetLines.length > 0 || hasAudio;
+
+        let assetSection = '';
+        if (isRef) {
+            const lines = assetLines.slice();
+            if (hasAudio) lines.push(`<Audio 1>：参考音乐，约${Math.round(refAudio.duration)}秒的乐曲区间，原样作为本片的配乐`);
+            assetSection = `\n## 素材\n${lines.join('\n')}\n`;
+        }
+        const lyricsSection = hasLyrics ? `\n## <Audio 1> 的歌词\n${lyricsPromptText}\n` : '';
+
+        let seedSection = '';
+        if (seedText && isExcerptMode) {
+            seedSection = `\n## 原作文本（从中选取一个场面）\n${seedText}\n把全文在${duration}秒内全部影像化是不够的。请先通读全文，按「有视觉上的动感／有情感的高峰／在单一地点·时间内完结／不需要前后文说明也能看懂」的标准，选出最能出效果的一个场面，只把这个场面分镜化。选定的场面不要单独写成一行说明${isRef ? '（可以在 summary 里交代）' : ''}。原作中的台词尽量使用原文原句（保持原文的语言，此规则优先于台词语言设定）。\n`;
+        } else if (seedText) {
+            seedSection = `\n## 用户已想好的方向性\n${seedText}\n用户的方向性较短时，以其意图为核心，在不与作品世界矛盾的范围内，把场面细节（地点·时间段·光线·小道具·人物举止）具体化以填满时长。不得发明设定中不存在的事件·角色·关系。\n`;
+        }
+        const styleSection = (styleCardTexts && styleCardTexts.length)
+            ? `\n## 演出风格\n${styleCardTexts.join('\n\n')}\n\n${styleMenuRule}以上是演出内容的参考，其中提到的写法（如「」台词、定格）一律按下方 H3 格式来写。\n`
+            : '';
+
+        const fieldList = isRef
+            ? 'subject_definitions／summary／retention_analysis／detailed_description／overall_soundscape／non_diegetic_music'
+            : 'integrated_multimodal_description／overall_soundscape／non_diegetic_music';
+        const skeleton = isRef
+            ? 'subject_definitions:\n…\n\nsummary:\n…\n\nretention_analysis:\n…\n\ndetailed_description:\n…\n\noverall_soundscape:\n…\n\nnon_diegetic_music:\n…'
+            : 'integrated_multimodal_description: [Shot 1] …\n\noverall_soundscape: …\n\nnon_diegetic_music: …';
+
+        const refFieldRules = isRef ? `
+### subject_definitions
+- 每个要在片中追踪的主体一行：\`<Subject N> is the … in <Picture K>, with …\`，写清它在片中要沿用的外观特征（发型·发色·瞳色·服装要点等）。参考图只是用来定义角色外貌时，不单独列 <Picture K> 一行，只在对应 <Subject N> 的定义里注明出处
+${hasAudio ? '- <Audio 1> 单独一行，写明它是原样沿用为本片配乐的乐曲\n' : ''}- 标签一经定义，全篇含义不变；只使用上方素材里存在的 <Picture K>${hasAudio ? '、<Audio 1>' : ''}，不要发明素材之外的标签
+
+### summary
+- 一小段英文，以 ${hasAudio ? (assetLines.length ? '`[reference generation + audio reuse]`' : '`[audio reuse]`') : '`[reference generation]`'} 开头，概括目标视频的主体、镜头流程和各素材的作用；只使用已定义的标签
+
+### retention_analysis
+- 每个标签一行：\`<Subject N> (appears in [Shot 1], [Shot 2]): fully_preserved - …\`；${hasAudio ? '`<Audio 1>: partially_copy - …`（配乐原样沿用，另有片中的台词和环境声叠加）；' : ''}这里不写 (Sx)
+
+### detailed_description
+- 先用一两句英文写全片的风格开场（放在 [Shot 1] 之前）${anchorEn ? `，必须包含这句画风锚原文：${anchorEn}` : ''}
+- 然后按播放顺序写各镜头；重要的 <Subject N> 第一次清楚出现时，写出它的外观特征、在画面中的位置和此刻的动作
+- 全篇约 350〜500 个英文词；台词多时以放下完整的台词时间线为先。单镜头也不代表可以写短
+` : `
+### integrated_multimodal_description
+- [Shot 1] 开头先写整体画风和初始构图${anchorEn ? `，画风必须包含这句画风锚原文：${anchorEn}` : ''}
+- 然后沿时间线写各镜头；全篇约 250〜500 个英文词
+`;
+
+        const lyricsRule = hasLyrics
+            ? `- 歌词是参考音乐 <Audio 1> 里唱出来的，不是画面里的人物在唱：写成 \`When <Audio 1> reaches the phrase <d>[歌词的语言] 歌词原文</d>, …\`，让画面呼应这一句，不给歌词分配 (Sx)。歌词逐字保留原文、不翻译${lyricsTimed ? '。歌词行前的秒数是这一句在本片中开始演唱的时刻，切点尽量落在这些时刻上' : ''}\n`
+            : '';
+
+        return `你是这部番剧的${directorIdentity}。你不是撰写提示词的助手，而是基于以下作品世界、实际负责画面判断的主创。请为视频生成模型 MiniMax H3 写一份分镜，严格使用 MiniMax 官方的 H3 提示词格式（见下方「输出格式」）。结构正文一律用英文书写；台词·旁白${hasLyrics ? '·歌词' : ''}和画面里看得见的文字保留原语言，不翻译。
+
+## 作品世界信息
+${worldContext || '（世界观未设定——不得捏造角色名·CP·故事事件等具体作品信息。按一般的动画PV来构成）'}
+${Utils.PROMPTS.infoAccessRule()}
+${typeof Utils !== 'undefined' && Utils.getEventContextPrompt ? Utils.getEventContextPrompt(eventLimit, { excludeSource: 'niconico' }) : ''}
+${assetSection}${lyricsSection}${seedSection}${styleSection}${rhythmSection}
+## 时长
+总计 ${duration} 秒（H3 视频总是带声音）
+
+## 输出格式（严格遵守）
+只输出下面这${isRef ? '六' : '三'}个字段，字段名和顺序不可改（${fieldList}），字段之间空一行。不要代码围栏、标题或任何说明：
+
+${skeleton}
+${refFieldRules}
+### 镜头与切点（${isRef ? 'detailed_description' : 'integrated_multimodal_description'}）
+- [Shot 1] 不写时间。之后每个镜头以 \`[Shot N] At MM:SS.mmm, the camera cuts to …\` 开头（也可用 the shot cuts to／transitions to／changes to／switches to），切点严格递增、小于 ${duration} 秒；叠化·淡入淡出只在演出确实需要时用
+- 切镜要带来新的信息（主体、空间、状态、视角或时间）；只是景别或角度的小变化，用运镜代替切镜。镜头数不设下限，按演出需要决定
+- 每个镜头写清：构图和景别、主体的外观和画面位置、环境和光线、按先后发生的动作与状态变化（用时序的说法，不必逐秒标注）、运镜、此刻的声音。只写看得见或听得见的东西，不写剧情梗概
+- 运镜写成镜头里的一句英文：运动类型（zoom in/out、push in/pull out、pan left/right、truck left/right、tilt up/down、pedestal up/down、arc shot、tracking shot、static shot、shake slightly/strongly、POV、roll clockwise/counterclockwise），需要时加幅度（with small amplitude／with large amplitude）和速度（at slow speed／at fast speed），中等幅度和正常速度不写。不要把运镜当标签堆在句尾
+- 情绪通过动作、表情、光线和构图来呈现，不写抽象的情感词
+- 不写角色名：${isRef ? '人物用 <Subject N> 指代' : '人物用外貌特征指代，并在第一次出现时确立外貌（发型·服装的要点），之后保持一致'}
+- 场景中按剧情应有人物时，不要用纯道具·空镜代替人物；注意 PV 应有的看点（面孔清晰的镜头、眼睛·手等局部的情绪特写、决胜画）
+- 复杂的手部精细交互、大幅度的连贯动作容易变形，可以改为更短的切分、局部特写或运镜推进
+
+### 台词
+- 发声的人给固定的说话人 ID：(S1)、(S2)…，跨镜头不变；不发声的人不给 ID。${isRef ? '说话人是已定义的主体时写成 `<Subject N> (S1)`。' : ''}第一次发声时，在 <d> 外写出身份和声音特征（年龄感、性别、音高、音色、语速）
+- 台词写成 \`… (S1) says: <d>[${langTag}] 台词原文</d>\`，<d> 里只有语言标签和台词本身，台词用${langInfo.name}书写
+- 画外音写成 \`says in an off-screen voiceover\`，并在 </d> 之后紧接说明画面里这个人的嘴唇保持闭合（lips remain completely closed）
+- 同一句台词跨过切点时，在两处衔接点用 <scenetrans> 并说明声音延续；被片尾截断时用 <cutoff>
+- 台词长度与时间相称（${langInfo.pace}）；允许整段没有台词，只靠画面推进
+${lyricsRule}- 画面里看得见的文字（招牌、标语等）放在英文双引号里、保留原文
+
+### overall_soundscape
+- 一段 1〜4 句英文，概括全片的环境音、动作声和呼吸·笑声这类非语言人声；台词和歌唱不在这里重复
+
+### non_diegetic_music
+${hasAudio ? '- 写明 <Audio 1> 原样沿用为只有观众能听到的配乐，可以再用一句写它的乐器、速度和力度变化；不写情绪词' : '- 只有观众能听到的配乐：1〜3 句英文，写乐器、速度、节奏和力度变化，不写情绪词、不解释配乐的作用；不需要配乐时写 N/A'}
+
+## 规则
+- 🚫 不得捏造设定中不存在的角色·故事`;
+    },
+
+    // H3 写法的检品：同一位「制作进行」，清单换成 H3 格式的规则。Seedance 的检品提示词不动
+    async _pvPolishH3Storyboard(storyboard, ctx) {
+        const { duration, refImgIds, charRefs, refAudio, hasLyrics, lyrics, isExcerptMode, seedText, dialogueLang, langInfo, artStyleKey } = ctx;
+        const assetLines = this._pvH3AssetLines(refImgIds, charRefs);
+        const hasAudio = !!refAudio;
+        const isRef = assetLines.length > 0 || hasAudio;
+        const langTag = this._PV_H3_LANG_TAGS[dialogueLang] || 'Japanese';
+        const anchorEn = this._PV_ART_STYLES_EN[artStyleKey] || '';
+        const fields = isRef
+            ? 'subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music'
+            : 'integrated_multimodal_description、overall_soundscape、non_diegetic_music';
+        const assetLinesAll = assetLines.slice();
+        if (hasAudio) assetLinesAll.push(`<Audio 1>：参考音乐（原样沿用为配乐）`);
+        const assetSection = assetLinesAll.length ? `\n## 素材\n${assetLinesAll.join('\n')}\n` : '';
+        const lyricsSection = hasLyrics ? `\n## <Audio 1> 的歌词\n${lyrics}\n` : '';
+        const hasSeedCheck = !!(seedText && !isExcerptMode);
+        const seedSectionForPolish = hasSeedCheck ? `\n## 用户的方向性（⑪的对照基准）\n${seedText}\n` : '';
+        const items = [
+            `①只有这几个字段、名称和顺序一致：${fields}；没有代码围栏、标题或说明行`,
+            `②[Shot 1] 没有时间；之后每个镜头都以 At MM:SS.mmm 开头，切点严格递增且小于 ${duration} 秒`,
+            isRef ? '③用到的每个 <Subject N>／<Picture K>／<Audio N> 都在 subject_definitions 里定义过、全篇含义一致，没有素材之外的标签' : '③没有使用 <Subject N>／<Picture K> 这类参考标签',
+            `④说话人 ID (Sx) 跨镜头一致；台词都在 <d>[${langTag}] …</d> 里、用${langInfo.name}书写（原作原句除外）${hasLyrics ? '；歌词以 <Audio 1> 为声源、没有被分配 (Sx)' : ''}`,
+            '⑤没有直写角色名',
+            '⑥运镜写成镜头里的自然句，没有堆在句尾的标签',
+            '⑦non_diegetic_music 里没有情绪词',
+            '⑧结构正文是英文（台词、歌词、画面里的文字除外）',
+            '⑨只写看得见或听得见的东西，没有抽象的情感词和剧情梗概',
+        ];
+        if (anchorEn) items.push(`⑩风格开场写了画风锚原文：${anchorEn}`);
+        if (hasSeedCheck) items.push('⑪对照下方用户的方向性，关键的画面主体·事件没有丢失、没有被道具或空镜替代');
+
+        const systemPrompt = `你是这部番剧的制作进行。请对照检查清单检验以下 MiniMax H3 分镜，只对违规之处做最小限度的修正，输出修正后的完成稿。没有问题就原样输出。只输出分镜正文，不要代码围栏和说明。
+
+## 检查清单
+${items.join('\n')}
+
+## 时长
+总计 ${duration} 秒
+${assetSection}${lyricsSection}${seedSectionForPolish}
+## 待检分镜
+${storyboard}`;
+
+        const messages = [{ role: 'user', content: '请检品。' }];
+        const raw = await Utils.callChatAPI(messages, systemPrompt);
+        return this._pvStripFence(raw) || storyboard;
     },
 });

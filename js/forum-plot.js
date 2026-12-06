@@ -114,7 +114,7 @@ Object.assign(Forum, {
                     }, 500);
                 }
                 const lofCount = Math.max(1, Math.min(5, AppState.data.lofterData.settings.autoGenCount || 2));
-                setTimeout(() => Lofter._autoGenerateOnPlot(lofCount).catch(e => console.warn('[Lofter autoGen]', e)), 700);
+                setTimeout(() => Lofter._autoGenerateOnPlot(lofCount, plotSummary).catch(e => console.warn('[Lofter autoGen]', e)), 700);
             }
         }
     },
@@ -1075,7 +1075,7 @@ summary の書式（タイトル行は書かない。上から順に、各行を
                 }, 500);
             }
             const lofCount = Math.max(1, Math.min(5, AppState.data.lofterData.settings.autoGenCount || 2));
-            setTimeout(() => Lofter._autoGenerateOnPlot(lofCount).catch(e => console.warn('[Lofter autoGen]', e)), 700);
+            setTimeout(() => Lofter._autoGenerateOnPlot(lofCount, plotSummary).catch(e => console.warn('[Lofter autoGen]', e)), 700);
         }
     },
 

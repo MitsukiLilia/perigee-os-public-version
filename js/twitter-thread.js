@@ -303,7 +303,7 @@ Object.assign(Twitter, {
         try {
             const forumData = AppState.data.forumData || {};
             const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
-            const npcs = AppState.data.broadcast.officialNpcs || [];
+            const npcs = this._aiNpcs();   // アカウントを持たない人物・ユーザーが今使っている公式身分は返信させない
 
             // 既存リプライから「すでに反応済みのNPC」を抽出（重複返信防止）
             const existingReplies = Array.isArray(tweet.replies) ? tweet.replies : [];
@@ -314,10 +314,16 @@ Object.assign(Twitter, {
                 else if (r.author && npcs.find(n => n.name === r.author || n.role === r.author)) repliedNpcNames.add(r.author);
             });
             const availableNpcs = npcs.filter(n => !repliedNpcNames.has(n.name) && !repliedNpcNames.has(n.role));
-            const npcList = availableNpcs.length ? '\n公式NPCアカウント（返信可能）:\n' + availableNpcs.map(n => `・${n.name || n.role}`).join('\n') : '';
+            // 追加バッチ（NPC 返信禁止）では名簿自体を載せない
+            const npcList = (maxNpcReplies > 0 && availableNpcs.length) ? '\n公式NPCアカウント（返信可能）:\n' + availableNpcs.map(n => `・${n.name || n.role}${n.name && n.role ? `（${n.role}）` : ''}${Utils.PROMPTS.npcPersonaInline(n)}`).join('\n') : '';
             const repliedList = repliedNpcNames.size ? `\n【すでにこのツイートに返信済みのNPC — 再度登場させないこと】\n${[...repliedNpcNames].map(n => `・${n}`).join('\n')}\n（同じNPCを繰り返し登場させると不自然になります。代わりに別のファンや他のNPCを使ってください）` : '';
 
             const tweetAuthorName = this._resolveTweetIdentity(tweet, isNpc).name;
+            // 投稿者の立場（公式ツイートとは限らない：ファンの推文やユーザー個人の推文にも同じ関数が使われる）
+            const posterIsOfficial = isNpc
+                ? tweet.source !== 'fan'
+                : !!(tweet.postedAsNpcId || (tweet.postedAsAccountId || '').startsWith('npc:'));
+            const posterKind = posterIsOfficial ? '公式・関係者アカウント' : (isNpc ? 'ファンコミュニティのアカウント' : '一般のアカウント');
 
             // 投稿者の実名/匿名コンテクスト（personal 账号 only）
             let identityContext = '';
@@ -327,7 +333,7 @@ Object.assign(Twitter, {
                     if (acc.isReal !== false) {
                         identityContext = `\n【投稿者の身元】このアカウント「${acc.name}（@${acc.handle}）」は実名アカウントです。NPCはこの人物の素性・背景を知っており、リプライではフレンドリー／親しみのあるトーンを取れます。`;
                     } else {
-                        identityContext = `\n【投稿者の身元】このアカウント「${acc.name}（@${acc.handle}）」は匿名アカウントです。NPCは @${acc.handle} としてしか認識しておらず、実生活の素性・職業・人柄は知りません。リプライでは「あなたは誰？」的な距離感や、ハンドル名のみで反応してください。`;
+                        identityContext = `\n【投稿者の身元】このアカウント「${acc.name}（@${acc.handle}）」は匿名アカウントです。NPCは @${acc.handle} としてしか認識しておらず、実生活の素性・職業・人柄は知りません。面識のない相手として、ハンドル名だけを手がかりに反応すること。`;
                     }
                 }
             }
@@ -343,30 +349,23 @@ Object.assign(Twitter, {
                 ? ''
                 : allowAnti
                     ? `\n【アンチの枠】\n- このバッチではライトアンチのリプライは最大 1 件まで（ROLE: anti）。それ以外はすべてファンの反応にすること`
-                    : `\n【このバッチの空気】\n- リプライ欄は好意的なファンの反応だけで構成すること。投稿者や作品への嫌味・批判・揚げ足取り・冷笑のリプライは出さない（ROLE: anti を出力しない）\n- 好意的な範囲でテンションや切り口には幅を持たせること（熱量の高い反応、落ち着いた感想、質問、軽いツッコミ等）`;
+                    : `\n【このバッチの空気】\n- リプライ欄は好意的なファンの反応だけで構成すること。投稿者や作品への嫌味・批判・揚げ足取り・冷笑のリプライは出さない（ROLE: anti を出力しない）\n- 好意的な範囲でテンションや切り口には幅を持たせること`;
 
             // 引用晒し（黒評晒し）: アンチのリプライを引用して投稿した場合、声援基調ルールを注入
             const quotedAntiRule = quotedAntiSnap
-                ? `\n【引用晒しルール（最重要）】\n- このツイートはユーザーがアンチのリプライを引用して晒したもの\n- リプライは**ユーザーへの声援・共感・アンチへの反論**を基調にすること（擁護、正論での反駁、「通報した」「ブロック推奨」、呆れ、「気にしないで」系の労わり等を混ぜて多様に）\n- 引用元のアンチ本人のリプライは生成しないこと（ROLE: anti を出力しない）\n- 過度な暴言・人格攻撃・差別的表現はしない、実際のTwitterで見かける範囲の言葉遣いで`
+                ? `\n【引用晒しルール（最重要）】\n- このツイートはユーザーがアンチのリプライを引用して晒したもの\n- リプライは**ユーザーへの声援・共感・アンチへの反論**を基調にすること（声援の形は人によって違う。全員が同じ型の反論を書かない）\n- 引用元のアンチ本人のリプライは生成しないこと（ROLE: anti を出力しない）\n- 過度な暴言・人格攻撃・差別的表現はしない、実際のTwitterで見かける範囲の言葉遣いで`
                 : '';
 
             const systemPrompt = `あなたはアニメファンコミュニティのX（Twitter）シミュレーションエンジンです。
-公式アニメツイートへのリアルな日本語ファンリアクションをシミュレーションしてください。
-リプライアカウントの種類: ファン、感情的なファン、${allowAnti ? 'ライトアンチ、' : ''}他の公式NPCアカウント（声優・スタッフが軽く絡む程度）。
+${posterKind}のツイートに付く、リアルな日本語のリプライをシミュレーションしてください。
+リプライするのはファン${allowAnti ? '、ライトアンチ' : ''}${maxNpcReplies > 0 ? '、投稿者と親しい公式NPCアカウント' : ''}。
 
 ルール:
 - リプライは短く（1〜4行）— Twitterであり、エッセイではない
-- タイプを混ぜること: 盛り上がるファン、感動リアクション、気になる質問、ニッチな言及、内輪ネタ・ミーム
-- 自然なTwitterスラングを使うこと: 草 / やばい / 泣いた / 待って / 公式最高 等
-- 絵文字・顔文字を自然に含めること（30〜40%）
+- 反応の種類・長さ・熱量はアカウントごとに違うこと。全員がツイートの内容に正面から感想を述べる必要はない
+- 絵文字や顔文字は、付ける人も付けない人もいる
 - 以下の作品設定にないストーリーイベントを捏造しないこと
-
-【厳禁ルール — リプライらしくない投稿は出力しない】
-- 報道見出し風のリプライは禁止: 【話題】【速報】【公式】【お知らせ】等のタグから始まるもの
-- 「トレンド入り」「○○がトレンド入り！」「ファン悶絶」「○○に注目」等のニュースサイト的見出しは禁止
-- 第三者目線の客観的紹介文は禁止 — リプライは「投稿に対する個人の反応」だけ
-- ニュース通信社・まとめサイト・公式アニメニュースアカウント風のアカウントは出さない
-- メディアアカウントが反応する場合でも一人称・感想ベースで（「うちのライターも泣いてました」みたいな個人レベル）
+- リプライは「投稿に対する個人の反応」だけ。報道の見出しや第三者目線の紹介文のような書き方をしないこと。ニュース・まとめ系のアカウントは登場させない
 ${npcAllowanceRule}
 ${antiAllowanceRule}
 ${quotedAntiRule}
@@ -381,7 +380,7 @@ ${Utils.PROMPTS.infoAccessRule()}
 ---REPLY---
 AUTHOR: [アカウント名]
 HANDLE: [@handle]
-ROLE: [${allowAnti ? 'fan / anti / npc' : 'fan / npc'}]
+ROLE: [${crowdRoles}${maxNpcReplies > 0 ? ' / npc' : ''}]
 CONTENT: [リプライ本文]
 TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
@@ -390,7 +389,16 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
             const quotedAntiContext = quotedAntiSnap
                 ? `\n【引用元 — ユーザーが晒したアンチのリプライ（ユーザー自身の発言ではない。声援はこの発言への反論として書くこと）】\n${quotedAntiSnap.authorName}（${quotedAntiSnap.authorHandle}）: ${quotedAntiSnap.content}`
                 : '';
-            const messages = [{ role: 'user', content: `【投稿者】${tweetAuthorName}\n【ツイート内容】\n${tweet.content}${quotedAntiContext}\n\n上記のツイートへのリプライを生成してください。` }];
+            // 普通の引用ツイートは引用元も渡す（晒しの場合は quotedAntiContext が担当）
+            const quotedPlainContext = (!quotedAntiSnap && tweet.quotedTweet && tweet.quotedTweet.content)
+                ? `\n【引用元ツイート】${tweet.quotedTweet.authorName || ''}: ${String(tweet.quotedTweet.content).slice(0, 200)}`
+                : '';
+            const imageContext = (tweet.image && tweet.image.description) ? `\n【添付画像】${tweet.image.description}` : '';
+            // 既にあるリプライ（追加読み込みで同じ内容を繰り返さないため）
+            const existingCtx = existingReplies.filter(r => r && r.content && !r.deletedByAuthor).slice(-8)
+                .map(r => `- ${r.author || ''}: ${String(r.content).replace(/\n/g, ' ').slice(0, 60)}`).join('\n');
+            const existingSection = existingCtx ? `\n\n【すでに付いているリプライ（同じ内容・同じ切り口を繰り返さないこと）】\n${existingCtx}` : '';
+            const messages = [{ role: 'user', content: `【投稿者】${tweetAuthorName}\n【ツイート内容】\n${tweet.content}${imageContext}${quotedPlainContext}${quotedAntiContext}${existingSection}\n\n上記のツイートへのリプライを生成してください。` }];
             const raw = await Utils.callChatAPI(messages, systemPrompt);
             let replies = this._filterBlockedParsed(this._parseReplies(raw)).filter(r => !this._looksLikeNewsHeadline(r.content));
             // anti 兜底過濾（prompt 制約已有、这是代码级双保险，与 NPC 上限的双保险先例同構）
@@ -400,8 +408,9 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
             // 後置フィルタ: AI が npc リプライ上限を守らなかった場合の保険
             let npcCount = 0;
+            const isNpcRole = r => /^npc/i.test((r.role || '').trim());
             replies = replies.filter(r => {
-                if (r.role === 'npc') {
+                if (isNpcRole(r)) {
                     if (npcCount >= maxNpcReplies) return false;
                     npcCount++;
                 }
@@ -415,11 +424,14 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
             const now = Date.now();
             replies.forEach((r, i) => {
+                // NPC のリプライは名簿と照合して npcId と正しい handle を付ける（関係者反応の重複防止・プロフィール連携用）
+                const rNpc = isNpcRole(r) ? npcs.find(n => (n.name && n.name === r.author) || (n.role && n.role === r.author)) : null;
                 tweet.replies.push({
                     id: Utils.generateId(),
-                    author: r.author || 'ファン',
-                    handle: r.handle || '@user',
-                    authorRole: isAntiRole(r) ? 'anti' : (r.role || 'fan'),
+                    author: rNpc ? (rNpc.name || rNpc.role) : (r.author || 'ファン'),
+                    handle: rNpc ? this._getNpcHandle(rNpc) : (r.handle || '@user'),
+                    authorRole: isAntiRole(r) ? 'anti' : (isNpcRole(r) ? 'npc' : (r.role || 'fan')),
+                    ...(rNpc ? { npcId: rNpc.id } : {}),
                     content: r.content,
                     translation: r.translation || null,
                     timestamp: now + i * 15000
@@ -1113,7 +1125,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         if (!Array.isArray(t.reportedUsers)) t.reportedUsers = [];
         if (!this._isReported(target)) {
             t.reportedUsers.push({ handle: target.handle || '', author: target.author || '', npcId: target.npcId || null, replyId: target.id, reportedAt: Date.now() });
-            this._pushComfortEvent('reported', target);
+            if (target.authorRole === 'anti') this._pushComfortEvent('reported', target); // LINE 安慰只在对方确实是黑子时触发
             Utils.saveData();
         }
     },
@@ -1144,7 +1156,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         if (!Array.isArray(t.blockedUsers)) t.blockedUsers = [];
         if (!this._isBlocked(target)) {
             t.blockedUsers.push({ handle: target.handle || '', author: target.author || '', npcId: target.npcId || null, replyId: target.id, blockedAt: Date.now() });
-            this._pushComfortEvent('blocked', target);
+            if (target.authorRole === 'anti') this._pushComfortEvent('blocked', target); // LINE 安慰只在对方确实是黑子时触发
         }
         // 全局清除：该用户在所有推文（自推+NPC推）下的评论一并消失；用户自己的评论绝不误伤
         [...(t.tweets || []), ...(t.npcTweets || [])].forEach(tw => {
@@ -1155,6 +1167,202 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         Utils.saveData();
         Utils.showToast(I18n.t('tw.toast_reply_blocked', 'ブロックして削除しました'));
         this.renderThread();
+        this._askPublicizeStaffAction('block', { name: target.author || '', handle: target.handle || '' });
+    },
+
+    // ===== 时间线账号「ブロック」（v2.290）=====
+    // 复用 blockedUsers：登记黑名单 + 从常驻粉丝里移除 + 清掉该账号的全部推文和评论 + 生成侧永久排除
+    // 只对 source==='fan' 的时间线账号开放（官方 NPC / 自己的账号不走这里）
+    blockAccount(acc) {
+        if (!acc || !acc.handle) return;
+        if (!confirm(I18n.t('tw.confirm_block_account', {name: acc.name || acc.handle}))) return;
+        const t = this._ensureData();
+        if (!Array.isArray(t.blockedUsers)) t.blockedUsers = [];
+        const target = { handle: acc.handle, author: acc.name || '' };
+        if (!this._isBlocked(target)) {
+            t.blockedUsers.push({ handle: acc.handle, author: acc.name || '', npcId: null, blockedAt: Date.now() });
+        }
+        const gone = (t.fanFriends || []).filter(f => f.handle === acc.handle);
+        const goneIds = new Set(gone.map(f => f.id));
+        const lostWriter = gone.find(f => f.type === 'doujin_writer');
+        if (lostWriter) {
+            // 记下这位写手的口味，补位时让新写手避开（见 PixivNovel._seedDoujinWriters）
+            const entry = t.blockedUsers.find(b => this._normHandle(b.handle) === this._normHandle(acc.handle));
+            if (entry) { entry.tags = lostWriter.contentTags || []; entry.bio = lostWriter.bio || ''; }
+        }
+        if (gone.length) {
+            const ids = new Set(gone.map(f => f.id));
+            t.fanFriends = t.fanFriends.filter(f => !ids.has(f.id));
+            t.followedNpcIds = (t.followedNpcIds || []).filter(id => !ids.has(id));
+        }
+        const mine = (t.npcTweets || []).filter(tw => tw.source === 'fan' && tw.authorHandle === acc.handle);
+        if (typeof IllustGallery !== 'undefined') {
+            mine.forEach(tw => {
+                if (tw.image?.generatedImageId) IllustGallery.remove(tw.image.generatedImageId).catch(() => {});
+                if (tw.gated?.contentId) IllustGallery.remove(tw.gated.contentId).catch(() => {});
+            });
+        }
+        t.npcTweets = (t.npcTweets || []).filter(tw => !(tw.source === 'fan' && tw.authorHandle === acc.handle));
+        // pixiv 侧：这个人的小说（名册作者的全部作品 + 从他的自宣推点出来的作品）一并删除
+        const pd = AppState.data.pixivData;
+        if (pd && Array.isArray(pd.novels)) {
+            const tweetIds = new Set(mine.map(tw => tw.id));
+            const dead = new Set(pd.novels.filter(n => (n.author_npc_id && goneIds.has(n.author_npc_id)) || (n.fromTweetId && tweetIds.has(n.fromTweetId))).map(n => n.id));
+            if (dead.size) {
+                pd.novels = pd.novels.filter(n => !dead.has(n.id));
+                pd.favorites = (pd.favorites || []).filter(id => !dead.has(id));
+            }
+        }
+        [...(t.tweets || []), ...(t.npcTweets || [])].forEach(tw => {
+            if (Array.isArray(tw.replies) && tw.replies.length) {
+                tw.replies = tw.replies.filter(r => !(r && !r.byUser && r.authorRole !== 'self' && this._isBlocked(r)));
+            }
+        });
+        Utils.saveData();
+        Utils.showToast(I18n.t('tw.toast_account_blocked', 'ブロックしました'));
+        Navigation.goTo('twitter');
+        this._askPublicizeStaffAction('block', { name: acc.name || '', handle: acc.handle });
+        // 拉黑的是写手 → 后台静默补一位新写手，池子人数不减
+        if (lostWriter && typeof PixivNovel !== 'undefined' && PixivNovel._seedDoujinWriters) {
+            PixivNovel._seedDoujinWriters(1).catch(e => console.warn('[block] 补位写手失败:', e));
+        }
+    },
+
+    // ===== 公式身分での「いいね／ブロック」を周囲に知らせる（v2.293.0）=====
+    // 公式・関係者の身分で操作した時だけ、その都度尋ねる。「はい」の場合：掲示板に 1 スレ＋X 上のファンの反応を生成する。
+    // 「いいえ」なら何も生成しない（API も呼ばない）。情報局（イベント）には記録しない。
+    _askPublicizeStaffAction(kind, info) {
+        const me = this._getActiveIdentity();
+        if (me.type !== 'npc' || !info) return;
+        const targetName = info.name || info.handle || '';
+        const key = kind === 'like' ? 'tw.confirm_publicize_like' : 'tw.confirm_publicize_block';
+        if (!confirm(I18n.t(key, { npc: me.name, name: targetName }))) return;
+        const npc = this._getNpc(me.npcId);
+        const payload = {
+            kind, npcName: me.name, npcRole: (npc && npc.role) || '', npcHandle: me.handle,
+            targetName, targetHandle: info.handle || '', tweetContent: info.tweetContent || ''
+        };
+        Utils.showToast(I18n.t('tw.toast_publicize_generating', '反応を生成中…'));
+        const jobs = [this._generateStaffActionReactions(payload, info)];
+        if (typeof Forum !== 'undefined' && Forum.generateStaffActionThread) jobs.push(Forum.generateStaffActionThread(payload));
+        return Promise.allSettled(jobs).then(rs => {
+            rs.forEach(r => { if (r.status === 'rejected') console.warn('[Twitter publicize]', r.reason); });
+            const ok = rs.some(r => r.status === 'fulfilled' && r.value);
+            Utils.showToast(ok ? I18n.t('tw.toast_publicize_done', '反応が届きました') : I18n.t('t.tw_reaction_gen_failed_plain', '反応の生成に失敗しました'));
+        });
+    },
+
+    // X 側の反応：いいね → そのツイートに付くリプライ／ブロック → タイムラインに流れるファンのツイート
+    async _generateStaffActionReactions(p, info) {
+        const t = this._ensureData();
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const who = `「${p.npcName}」（${p.npcRole ? p.npcRole + '、' : ''}${p.npcHandle}）`;
+        const world = `作品設定:
+${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
+${Utils.PROMPTS.infoAccessRule()}`;
+
+        if (p.kind === 'like') {
+            const tweet = info.tweet;
+            if (!tweet) return false;
+            const systemPrompt = `あなたはアニメファンコミュニティのX（Twitter）シミュレーションエンジンです。
+作品の公式・関係者アカウント${who}が、ファンのツイートに「いいね」をしました。それに気づいた人たちが、そのツイートに付けるリプライを生成してください。
+
+いいねされたツイート:
+${p.targetName}（${p.targetHandle}）: ${p.tweetContent}
+
+ルール:
+- リプライは短く（1〜3行）。口調・長さ・熱量はアカウントごとに違う
+- 関係者本人にいいねされたことへの反応が中心。反応の形は人によって違う
+- 投稿者本人（${p.targetName}）のリプライを1件入れてよい（ROLE: op、AUTHOR と HANDLE は上記のとおり）
+- ${p.npcName} 本人のリプライは生成しない
+- 作品設定にないストーリーイベントを捏造しないこと
+${this._blockedPromptRule()}
+${world}
+出力フォーマット（厳守、リプライごとに1ブロック）:
+---REPLY---
+AUTHOR: [アカウント名]
+HANDLE: [@handle]
+ROLE: [fan / op]
+CONTENT: [リプライ本文]
+TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
+
+3〜5件のリプライを生成すること。`;
+            const raw = await Utils.callChatAPI([{ role: 'user', content: 'リプライを生成してください。' }], systemPrompt);
+            const parsed = this._filterBlockedParsed(this._parseReplies(raw)).filter(r => !/anti|アンチ|npc/i.test(r.role || ''));
+            if (!parsed.length) return false;
+            const now = Date.now();
+            let opUsed = false;
+            if (!Array.isArray(tweet.replies)) tweet.replies = [];
+            parsed.forEach((r, i) => {
+                const isOp = /^op/i.test((r.role || '').trim()) && !opUsed;
+                if (isOp) opUsed = true;
+                tweet.replies.push({
+                    id: Utils.generateId(),
+                    author: isOp ? (tweet.authorName || r.author) : (r.author || 'ファン'),
+                    handle: isOp ? (tweet.authorHandle || r.handle) : (r.handle || '@user'),
+                    authorRole: isOp ? 'op' : 'fan',
+                    content: r.content,
+                    translation: r.translation || null,
+                    timestamp: now + i * 15000
+                });
+            });
+            tweet.lastReplyAt = now;
+            Utils.saveData();
+            return true;
+        }
+
+        // block
+        const systemPrompt = `あなたはアニメファンコミュニティのX（Twitter）シミュレーションエンジンです。
+作品の公式・関係者アカウント${who}が、あるアカウントをブロックしました。それを知ったファンたちのツイートを生成してください。
+
+ブロックされたアカウント: ${p.targetName}（${p.targetHandle}）
+
+ルール:
+- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと
+- 反応の大半は関係者の判断を支持する側。少数は成り行きを眺めているだけ。ブロックされた側を擁護する声や、関係者を責める声は出さない
+- ブロックされた本人と ${p.npcName} 本人のツイートは生成しない
+- 過度な暴言・人格攻撃・差別的表現はしない
+- 口調・長さはアカウントごとに違う
+- 作品設定にないストーリーイベントを捏造しないこと
+
+${world}
+出力フォーマット（厳守）:
+---FANTWEET---
+NAME: [アカウント名]
+HANDLE: [@handle]
+TYPE: fan
+CONTENT: [ツイート本文]
+TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
+
+2〜3ツイートを生成すること。`;
+        const raw = await Utils.callChatAPI([{ role: 'user', content: 'ファンのツイートを生成してください。' }], systemPrompt);
+        const parsed = this._parseFanTweets(raw).filter(x => !this._isExcluded({ handle: x.handle, author: x.name }));
+        if (!parsed.length) return false;
+        const now = Date.now();
+        if (!Array.isArray(t.npcTweets)) t.npcTweets = [];
+        parsed.forEach((tw, i) => {
+            const eng = this._genEngagement('fan', 'fan');
+            t.npcTweets.push({
+                id: Utils.generateId(), source: 'fan', npcId: null,
+                authorName: tw.name, authorHandle: tw.handle, authorType: 'fan',
+                content: tw.content, translation: tw.translation || null,
+                timestamp: now + i * 2000, replies: [],
+                likes: eng.likes, retweets: eng.retweets, savedToForumId: null
+            });
+        });
+        Utils.saveData();
+        if (typeof this.renderTimeline === 'function') { try { this.renderTimeline(); } catch (e) { /* 画面外なら無視 */ } }
+        return true;
+    },
+
+    // プロフィール画面（常驻粉丝 / 预览）から
+    blockProfileAccount() {
+        if (this._profileMode === 'fan-preview' && this._fanPreviewData) {
+            this.blockAccount({ handle: this._fanPreviewData.handle, name: this._fanPreviewData.name });
+            return;
+        }
+        const fan = this._getFanFriend(this.currentFanProfileId);
+        if (fan) this.blockAccount({ handle: fan.handle, name: fan.name });
     },
 
     // ===== Inline 评论 composer 展开 =====
@@ -1251,8 +1459,8 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
         const forumData = AppState.data.forumData || {};
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet, userReply.content)) : (AppState.data.broadcast.worldSetting || '');
-        const npcs = AppState.data.broadcast.officialNpcs || [];
-        const npcList = npcs.length ? '\n公式NPCアカウント（返信可能）:\n' + npcs.map(n => `・${n.name || n.role}`).join('\n') : '';
+        const npcs = this._aiNpcs();
+        const npcList = npcs.length ? '\n公式NPCアカウント（返信可能）:\n' + npcs.map(n => `・${n.name || n.role}${n.name && n.role ? `（${n.role}）` : ''}${Utils.PROMPTS.npcPersonaInline(n)}`).join('\n') : '';
 
         // 推主信息（OP 作者）
         const opIdent = this._resolveTweetIdentity(tweet, isNpc);
@@ -1288,37 +1496,47 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         const recentReplies = (tweet.replies || []).slice(-8);
 
         const userIdent = this._getActiveIdentity();
+        // 元ツイートがユーザー自身のもの → 「投稿者からの返信」を生成させない（ユーザー本人を代筆しない）
+        const opIsUser = !isNpc;
+        const targetKind = targetIsOP
+            ? ((tweet.source !== 'fan' && isNpc) ? '公式・関係者アカウント' : '元ツイートの投稿者')
+            : (target.role === 'npc' ? '公式・関係者アカウント' : (target.role === 'anti' ? 'アンチ' : 'ファン'));
+        const isAntiRole = r => /anti|アンチ/i.test(r.role || '');
+        const antiMaySpeak = isAntiTarget && antiOutcome !== 'silent';
         const systemPrompt = `あなたはX（Twitter）のリプライ欄のシミュレーションエンジンです。
 以下のスレッドの文脈を踏まえ、ユーザーが書いた最新の返信に対する**自然な続きのリプライ**を生成してください。
 
 ルール:
 - 必ず日本語で
 - 1〜4 行、Twitter らしい短さ
-- 顔文字・絵文字・流行語は自然に（30%程度）
-- 公式NPCアカウントが返信する場合は身分にふさわしい口調で
-- ファンや一般ユーザーが返信する場合はカジュアルで盛り上がる感じで
+- 絵文字や顔文字は、付ける人も付けない人もいる
+- 公式NPCアカウントが返信する場合は身分にふさわしい口調で（下記の名簿に「└ 設定:」がある人物はそれを最優先）
+- ファンや一般ユーザーの返信は、スレッドの空気と話題に合った調子で
 - 元の作品設定にないキャラやストーリーは捏造しない
 
 ターゲット情報:
 - 元ツイート投稿者: ${opAuthor}
-- ユーザー（${userIdent.name}）が返信した相手: ${target.name}（@${(target.handle || '').replace(/^@+/, '')}）
+- ユーザー（${userIdent.name}）が返信した相手: ${target.name}（@${(target.handle || '').replace(/^@+/, '')}）／${targetKind}
 - ユーザーの返信内容: 「${userReply.content}」
 
 ${isAntiTarget
     ? `生成内容（順番厳守）:
-1. ファン 2〜3 名によるユーザーへの援護リプライ（必ず）— ユーザーの側に立ち、${target.name} の元の発言「${(target.content || '').slice(0, 120)}」に反論・抗議すること。ファンダムでよく見る「仲間を守る」トーン: 擁護・正論での反駁・「通報した」「ブロック推奨」の呼びかけ・呆れ等を混ぜて多様に。過度な暴言・人格攻撃・差別的表現はせず、実際のTwitterで見かける範囲の言葉遣いで
+1. ファン 2〜3 名によるユーザーへの援護リプライ（必ず）— ユーザーの側に立ち、${target.name} の元の発言「${(target.content || '').slice(0, 120)}」に反論・抗議すること。仲間を守る調子で、援護の形は人によって違うこと。過度な暴言・人格攻撃・差別的表現はせず、実際のTwitterで見かける範囲の言葉遣いで
 ${antiOutcome === 'defiant'
         ? `2. 最後に ${target.name} 本人（ROLE: anti、HANDLE: @${(target.handle || '').replace(/^@+/, '')}）がもう一度だけ強がりの捨て台詞を返す（1件のみ。反省ゼロで開き直る感じ）`
         : antiOutcome === 'retreat'
             ? `2. 最後に ${target.name} 本人（ROLE: anti、HANDLE: @${(target.handle || '').replace(/^@+/, '')}）が旗色が悪くなり、短く謝罪するか「消します」と言い残して引き下がる（1件のみ）`
             : `（${target.name} 本人は返信しない。ファンの援護のみ生成すること）`}`
-    : targetIsOP
-        ? `生成内容（順番厳守）:
-1. ${target.name}（推主）からユーザーへの返信（必ず）
-2. 他のファン 1〜2 名による盛り上がり返信（オプション、0〜2 件）`
-        : `生成内容（順番厳守）:
-1. ${target.name}（被返信者）からユーザーへの返信（必ず）
-2. 他のファン 0〜1 名のサイドコメント（オプション）`
+    : (targetIsOP && opIsUser)
+        ? `生成内容:
+- 他のファン 1〜2 名が、ユーザーの返信に反応する（${target.name} はユーザー本人なので、${target.name} の返信は生成しない）`
+        : targetIsOP
+            ? `生成内容（順番厳守）:
+1. ${target.name}（元ツイートの投稿者）からユーザーへの返信（必ず。AUTHOR と HANDLE は上記のとおり）
+2. 他のファンの返信 0〜2 件（無くてもよい）`
+            : `生成内容（順番厳守）:
+1. ${target.name}（返信された本人）からユーザーへの返信（必ず。AUTHOR と HANDLE は上記のとおり）
+2. 他のファンの返信 0〜1 件（無くてもよい）`
 }
 
 ${npcList}
@@ -1332,7 +1550,7 @@ ${Utils.PROMPTS.infoAccessRule()}
 ---REPLY---
 AUTHOR: [アカウント名]
 HANDLE: [@handle 半角英数_]
-ROLE: [npc / op / fan / anti / media]
+ROLE: [npc / op / fan${antiMaySpeak ? ' / anti' : ''}]
 CONTENT: [本文]
 TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
 
@@ -1347,7 +1565,16 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
 
         try {
             const raw = await Utils.callChatAPI(messages, systemPrompt);
-            const parsed = this._filterBlockedParsed(this._parseReplies(raw));
+            let parsed = this._filterBlockedParsed(this._parseReplies(raw));
+            // 代码兜底：アンチは「本人が返す」結末の時だけ、最大 1 件、身元は元のアンチに固定
+            let _antiKept = 0;
+            parsed = parsed.filter(p => !isAntiRole(p) || (antiMaySpeak && ++_antiKept <= 1));
+            parsed.forEach(p => { if (isAntiRole(p)) { p.role = 'anti'; p.author = target.name; p.handle = target.handle || p.handle; } });
+            // 「本人からの返信」は必ず 1 件目：名前と handle を返信相手に固定（模型の書き間違い対策）
+            if (!isAntiTarget && !(targetIsOP && opIsUser) && parsed.length > 0) {
+                parsed[0].author = target.name;
+                parsed[0].handle = target.handle || parsed[0].handle;
+            }
             if (parsed.length === 0) return;
 
             const now = Date.now();
@@ -1657,14 +1884,25 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
     // ===== 右上 ... 菜单 =====
     openThreadDotsMenu() {
         if (!this.currentTweetId) return;
-        this._actionSheet([
+        const items = [
             {
                 label: I18n.t('tw.action_delete', '削除'),
                 icon: this._svg.share,
                 onClick: () => this.deleteTweet(this.currentTweetId, this.currentTweetIsNpc),
                 danger: true
             }
-        ]);
+        ];
+        // 时间线上的粉丝/同人账号：可整号拉黑（v2.290）
+        const cur = this.currentTweetIsNpc ? (this._ensureData().npcTweets || []).find(tw => tw.id === this.currentTweetId) : null;
+        if (cur && cur.source === 'fan' && cur.authorHandle) {
+            items.push({
+                label: I18n.t('tw.action_block_account', {name: cur.authorName || cur.authorHandle}),
+                icon: this._svg.ban,
+                onClick: () => this.blockAccount({ handle: cur.authorHandle, name: cur.authorName }),
+                danger: true
+            });
+        }
+        this._actionSheet(items);
     },
 
     // ===== 通用 Action Sheet =====
@@ -1707,7 +1945,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
         if (tweet.staffReactionsGeneratedAt && !opts.force) return; // 已经生成过
 
         const forumData = AppState.data.forumData || {};
-        const allNpcs = (AppState.data.broadcast.officialNpcs || [])
+        const allNpcs = this._aiNpcs()
             .filter(n => n.id && (n.name || n.role))
             .filter(n => n.id !== tweet.postedAsNpcId); // 自己不会反应自己的推
 
@@ -1773,9 +2011,10 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]`;
         const systemPrompt = `あなたはアニメ制作スタッフ／声優／関係者として、X（Twitter）でユーザーのツイートに反応するシミュレーターです。
 
 【作品設定】
-${worldContext || '（未設定）'}
+${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 
 ${Utils.PROMPTS.infoAccessRule()}
+※発信者は関係者本人だが、公の場で言える範囲は上の制限と同じ。未公開の内容や今後の展開は漏らさないこと。
 
 【関係者プロフィール】
 ${npcDir}
@@ -1783,7 +2022,7 @@ ${npcDir}
 【投稿者】${userIdentity.name}（${userIdentity.handle}）
 
 【投稿者のツイート】
-${tweet.content}
+${tweet.content}${(tweet.image && tweet.image.description) ? `\n（添付画像: ${tweet.image.description}）` : ''}${(tweet.quotedTweet && tweet.quotedTweet.content) ? `\n（引用元 — ${tweet.quotedTweet.authorName || ''}: ${String(tweet.quotedTweet.content).slice(0, 200)}${tweet.quotedTweet.quotedRole === 'anti' ? '　※投稿者が晒したアンチの発言。投稿者自身の意見ではない' : ''}）` : ''}
 
 【あなたの仕事】
 以下のリストに従い、各人物として反応文を生成してください。
@@ -1791,12 +2030,13 @@ ${tweet.content}
 ${taskList}
 
 【反応タイプ説明】
-- QUOTE: 引用ツイート(60-120字)。投稿を引用しつつ、自分の感想・補足・現場エピソードを軽く加える
-- REPLY: 短いリプライ(20-50字)。フランクに反応
+- QUOTE: 引用ツイート。投稿を引用しつつ、自分のひとことを添える（長くても120字程度）
+- REPLY: 短いリプライ
 
 【ルール】
-- 各人物の職業・人格を活かした口調にすること（例：声優なら「演じてる側として〜」、監督なら「現場では〜」）。「└ 設定:」がある人物はその性格・発言スタイル（一人称・口癖・絵文字の癖など）を最優先で再現すること
-- 絵文字や顔文字を 30-50% で自然に
+- リストにある人物・タイプだけを、1人1件ずつ生成すること
+- 「└ 設定:」がある人物はその性格・発言スタイル（一人称・口癖・絵文字の癖など）を最優先で再現すること。設定のない人物は役職から自然に想像できる範囲で
+- 絵文字や顔文字の使い方は人によって違う
 - 投稿に直接言及しすぎず、関連の情報や感想を上乗せする方が自然
 - 同人 CP・未公開ストーリーは捏造禁止
 
@@ -1831,6 +2071,9 @@ ${taskList}
 
         const reactions = Array.isArray(parsed.reactions) ? parsed.reactions : [];
         const handleToNpc = new Map(shuffled.map(n => [this._getNpcHandle(n).replace(/^@/, '').toLowerCase(), n]));
+        // 反応の種類は抽選結果（tasks）で決まる：模型が書いた type は信用しない。リスト外の人物・同一人物の2件目は捨てる
+        const taskTypeByHandle = new Map(tasks.map(x => [String(x.handle).toLowerCase(), x.type]));
+        const _doneHandles = new Set();
 
         // 6) 应用反应
         let quoteCount = 0, replyCount = 0;
@@ -1839,6 +2082,10 @@ ${taskList}
             const handle = String(r.handle || '').replace(/^@/, '').toLowerCase();
             const npc = handleToNpc.get(handle);
             if (!npc || !r.content) return;
+            const assignedType = taskTypeByHandle.get(handle);
+            if (!assignedType || _doneHandles.has(handle)) return;
+            _doneHandles.add(handle);
+            r.type = assignedType;
             const offset = (i + 1) * (30000 + Math.random() * 60000); // 30s-90s 错峰
             const timestamp = Math.max(tweet.timestamp + 1000, baseTime + offset);
             if (r.type === 'QUOTE') {

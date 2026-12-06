@@ -38,6 +38,8 @@ Object.assign(Forum, {
         document.getElementById('npcVoiceId').value = npc?.voiceId || '';
         const personaEl = document.getElementById('npcPersona');
         if (personaEl) personaEl.value = npc?.persona || '';
+        const noTwEl = document.getElementById('npcNoTwitter');
+        if (noTwEl) noTwEl.checked = !!npc?.noTwitter;
         this._editingVoicedChars = Array.isArray(npc?.voicedCharacters) ? [...npc.voicedCharacters] : [];
 
         const input = document.getElementById('npcVoicedCharsInput');
@@ -84,17 +86,29 @@ Object.assign(Forum, {
         if (section) section.style.display = this._isSeiyuuRole(role) ? 'block' : 'none';
     },
 
-    // 公式Twitter 役職命中时隐藏「氏名」「MiniMax voice ID」字段行（含各自说明文字）；アカウント行始终保留
+    // 公式Twitter 役職命中时隐藏「MiniMax voice ID」字段行（含说明文字）；「氏名」行保留、标签与占位改成「显示名」
+    //（v2.286.0：官方账号可以有自己的显示名；留空时各处沿用 name || role 的旧回退）；アカウント行始终保留
     _toggleOfficialTwitterFields() {
         const role = document.getElementById('npcRole')?.value || '';
-        const hide = this._isOfficialTwitterRole(role);
-        const disp = hide ? 'none' : '';
+        const isOfficial = this._isOfficialTwitterRole(role);
         const nameLabel = document.querySelector('label[data-i18n="forum.npc_name_label"]');
         const nameInput = document.getElementById('npcName');
+        if (nameLabel) {
+            nameLabel.style.display = '';
+            nameLabel.textContent = isOfficial
+                ? I18n.t('forum.npc_display_name_label', '显示名（可选）')
+                : I18n.t('forum.npc_name_label', '姓名（可选）');
+        }
+        if (nameInput) {
+            nameInput.style.display = '';
+            nameInput.placeholder = isOfficial
+                ? I18n.t('forum.npc_display_name_placeholder', '如：〇〇动画官方')
+                : I18n.t('forum.npc_name_placeholder', '如：田中一郎');
+        }
         const voiceLabel = document.querySelector('label[data-i18n="forum.npc_voice_label"]');
         const voiceInput = document.getElementById('npcVoiceId');
         const voiceHint = document.querySelector('p[data-i18n="forum.npc_voice_hint"]');
-        [nameLabel, nameInput, voiceLabel, voiceInput, voiceHint].forEach(el => { if (el) el.style.display = disp; });
+        [voiceLabel, voiceInput, voiceHint].forEach(el => { if (el) el.style.display = isOfficial ? 'none' : ''; });
     },
 
     // ===== 角色预置下拉（自定义，替代 iOS Safari 不弹的原生 datalist） =====
@@ -196,6 +210,7 @@ Object.assign(Forum, {
         const handle = document.getElementById('npcHandle').value.trim().replace(/^@+/, '');
         const voiceId = document.getElementById('npcVoiceId').value.trim();
         const persona = (document.getElementById('npcPersona')?.value || '').trim();
+        const noTwitter = !!document.getElementById('npcNoTwitter')?.checked;
         const isSeiyuu = this._isSeiyuuRole(role);
         const isOfficial = this._isOfficialTwitterRole(role);
         // 提醒：声優角色在配音角色输入框打了字却没点「追加」就保存 —— 提示别误丢
@@ -216,19 +231,21 @@ Object.assign(Forum, {
             const npc = AppState.data.broadcast.officialNpcs.find(n => n.id === this.editingNpcId);
             if (npc) {
                 npc.role = role;
-                npc.name = isOfficial ? '' : name;
+                npc.name = name;
                 npc.handle = handle || undefined;
                 npc.voiceId = isOfficial ? undefined : (voiceId || undefined);
                 npc.voicedCharacters = voicedCharacters.length ? voicedCharacters : undefined;
                 npc.persona = persona || undefined;
+                npc.noTwitter = noTwitter || undefined;
             }
             this.editingNpcId = null;
         } else {
-            const newNpc = { id: Utils.generateId(), role, name: isOfficial ? '' : name };
+            const newNpc = { id: Utils.generateId(), role, name };
             if (handle) newNpc.handle = handle;
             if (!isOfficial && voiceId) newNpc.voiceId = voiceId;
             if (voicedCharacters.length) newNpc.voicedCharacters = voicedCharacters;
             if (persona) newNpc.persona = persona;
+            if (noTwitter) newNpc.noTwitter = true;
             AppState.data.broadcast.officialNpcs.push(newNpc);
         }
         this._editingVoicedChars = [];
@@ -323,12 +340,15 @@ Object.assign(Forum, {
                     const mimeType = (dataUrl.slice(5, dataUrl.indexOf(';')) || 'image/jpeg');
                     messages.push({ role: 'user', content: 'X（Twitter）投稿のスクリーンショットです。', image: { data: dataUrl.slice(comma + 1), mimeType } });
                 }
-                let finalMsg = text ? `以下は同一人物のX（Twitter）投稿の原文です:\n${text}\n\n` : '';
-                finalMsg += '上記の投稿（テキスト／スクリーンショット）を分析し、この人物の発言スタイルを抽出してください。';
+                // 账号种类（声优/监督/官方推特…）交给模型：官方账号按「运营的发帖风格」看，不硬当成一个人
+                const roleHint = (document.getElementById('npcRole')?.value || '').trim();
+                let finalMsg = roleHint ? `このアカウントの種別・役職: ${roleHint}\n\n` : '';
+                if (text) finalMsg += `以下は同一アカウントのX（Twitter）投稿の原文です:\n${text}\n\n`;
+                finalMsg += '上記の投稿（テキスト／スクリーンショット）を分析し、このアカウントの発言スタイルを抽出してください。';
                 messages.push({ role: 'user', content: finalMsg });
 
                 const systemPrompt = `あなたはSNS発言スタイルのアナリストです。
-与えられた投稿サンプルから、この人物の「発言スタイル」を抽出し、キャラクター設定として使える形にまとめてください。
+与えられた投稿サンプルから、このアカウント（個人、または作品の公式アカウント）の「発言スタイル」を抽出し、キャラクター設定として使える形にまとめてください。公式アカウントの場合は、人柄ではなく運営としての告知の書き方を見ること。
 
 抽出する観点（サンプルから読み取れるものだけ。無理に全項目埋めない）:
 - 一人称・呼びかけ方
@@ -339,9 +359,9 @@ Object.assign(Forum, {
 - テンション・人柄の印象（告知時と日常の使い分けがあればそれも）
 
 ルール:
-- 箇条書きで簡潔に、全体で100〜250字程度
-- 投稿の引用や実在の固有名詞（人名・番組名・作品名）を出力に含めないこと——あくまで「スタイルの描述」だけを書く
-- 説明・前置き・後書きは一切不要。スタイル描述のみを出力`;
+- 「・」始まりの箇条書きで簡潔に、全体で100〜250字程度。マークダウン記法（太字や見出し）は使わない
+- 実在の固有名詞（人名・番組名・作品名）や、投稿に書かれた具体的な出来事は出力に含めないこと。固有名詞を含まない決まり文句・口癖・よく使う記号や絵文字は、そのまま書き残してよい
+- 説明・前置き・後書きは一切不要。スタイルの記述のみを出力`;
 
                 const raw = (await Utils.callChatAPI(messages, systemPrompt)).trim();
                 if (!raw) throw new Error(I18n.t('forum.npc_extract_empty', '未能提取出内容'));

@@ -198,6 +198,35 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
         }
     },
 
+    // ===== 画手ごとの画風（v2.294.0）=====
+    // 画風プール（設定 → 生図）が空でなければ、ファンの絵のツイートは投稿者ごとに決まった画風で生成する。
+    // 決め方：フォロー中の絵師に指定があればそれ（'official' = 設定のデフォルト）。無ければ handle から決まる 1 件
+    // （同じ handle は同じ画風になる）。フォロー中の絵師は初回に結果を記録し、後でプールが増減しても変わらない。
+    // 公式・関係者の画像は対象外（null を返す＝デフォルトのまま）。
+    _artStylePool() {
+        return (AppState.data.artStylePool || []).filter(s => s && s.id && (s.prompt || '').trim());
+    },
+    _artStyleFor(tweet) {
+        if (!tweet || tweet.source !== 'fan') return null;
+        const pool = this._artStylePool();
+        if (!pool.length) return null;
+        const norm = h => String(h || '').replace(/^@/, '').toLowerCase();
+        const h = norm(tweet.authorHandle);
+        if (!h) return null;
+        const t = this._ensureData();
+        const friend = (t.fanFriends || []).find(f => norm(f.handle) === h);
+        if (friend && friend.artStyleId) {
+            if (friend.artStyleId === 'official') return null;
+            const chosen = pool.find(s => s.id === friend.artStyleId);
+            if (chosen) return chosen;
+        }
+        let x = 0;
+        for (let i = 0; i < h.length; i++) x = (x * 31 + h.charCodeAt(i)) >>> 0;
+        const picked = pool[x % pool.length];
+        if (friend) friend.artStyleId = picked.id;   // フォロー中の絵師は固定する
+        return picked;
+    },
+
     // 非同期でツイート画像を生成（fire-and-forget）
     async _generateTweetImages(tweets, isNpc) {
         if (!this._hasImageApi()) {
@@ -227,9 +256,11 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
                 const prompt = await this._buildImagePrompt(tweet.content, tweet.image.description);
                 if (!prompt) continue;
 
+                const artStyle = this._artStyleFor(tweet);
                 const blobs = await PixivIllust.dispatchGenerate({
                     positivePrompt: prompt.positive, negativePrompt: prompt.negative,
-                    size: imgSize, count: 1, config, charCaptions: prompt.charCaptions, moduleKey: 'twitter'
+                    size: imgSize, count: 1, config, charCaptions: prompt.charCaptions, moduleKey: 'twitter',
+                    styleOverride: artStyle ? artStyle.prompt : undefined
                 });
 
                 if (blobs && blobs.length > 0) {
@@ -332,18 +363,25 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
         const forumData = AppState.data.forumData || {};
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
 
+        // ファンダムの段階と即売会の状況はタイムラインと同じものを伝える
+        const _phase = this._getFandomPhase();
+        const scaleHint = _phase === 'early' ? '放送前〜序盤で、ファンダムはまだ小さい' : (_phase === 'mid' ? '中盤で、ファンダムが育ってきた' : '後半で、ファンダムは成熟している');
+        const _gate = (typeof Melonbooks !== 'undefined' && Melonbooks.getEventTopicGate) ? Melonbooks.getEventTopicGate() : { open: false };
+        const trendGateRule = _gate.open ? '' : '\n現在、開催中・開催間近の同人即売会は無い。即売会に関するトレンドは出さないこと。';
+
         const systemPrompt = `あなたはアニメ作品ファンダムの日本語X（Twitter）トレンドトピックリストをシミュレーションしています。
-以下の作品・ストーリー設定に基づき、ファンが今まさに話題にしているリアルなトレンドハッシュタグを正確に5つ生成してください。
+以下の作品・ストーリー設定に基づき、ファンが今まさに話題にしているリアルなトレンドを正確に5つ生成してください。
 盛り上がり度順に並べること（最も高いものが最初）。
+ファンダムの規模: ${scaleHint}。件数はこの規模に見合う数字にすること。${trendGateRule}
 
 作品設定（以下の事実のみ使用すること）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 出力フォーマット（厳守、5ブロック）:
 ---TREND---
-TAG: #ハッシュタグ
-COUNT: [例: 15.2万件 / 8,341件 / 2.1万件]
-CATEGORY: [episode/character/goods/event/fandom]
+TAG: [トレンドの語句。ハッシュタグ形式のものだけ # を付ける。5つ全部を # 付きにはしないこと]
+COUNT: [件数。「件」または「万件」で表記]
+CATEGORY: [episode/character/goods/event/fandom のいずれか1つ]
 
 正確に5つのトレンドを生成すること。`;
 
@@ -352,12 +390,15 @@ CATEGORY: [episode/character/goods/event/fandom]
 
         const t = this._ensureData();
         const blocks = raw.split(/---\s*TREND\s*---/i).map(s => s.trim()).filter(Boolean);
-        t.trends = blocks.slice(0, 5).map(block => {
-            const tag = (block.match(/^TAG:\s*(.+)$/m) || [])[1]?.trim() || '#アニメ';
-            const count = (block.match(/^COUNT:\s*(.+)$/m) || [])[1]?.trim() || '1万件';
-            const cat = (block.match(/^CATEGORY:\s*(.+)$/m) || [])[1]?.trim() || 'fandom';
+        // TAG 行の無いブロック（前置きなど）は捨てる。留空の字段が次の行を吞まないよう [ \t]* で読む
+        t.trends = blocks.map(block => {
+            const tag = (block.match(/^TAG:[ \t]*(.+)$/m) || [])[1]?.trim().replace(/^\[|\]$/g, '');
+            if (!tag) return null;
+            const count = (block.match(/^COUNT:[ \t]*(.+)$/m) || [])[1]?.trim().replace(/^\[|\]$/g, '') || '1万件';
+            const catRaw = ((block.match(/^CATEGORY:[ \t]*(.+)$/m) || [])[1] || '').toLowerCase();
+            const cat = (catRaw.match(/episode|character|goods|event|fandom/) || ['fandom'])[0];
             return { tag, count, category: cat, timestamp: Date.now() };
-        }).filter(tr => tr.tag);
+        }).filter(Boolean).slice(0, 5);
         Utils.saveData();
     },
 
@@ -785,6 +826,8 @@ ${items}
                 .filter(id => id !== userIdent.npcId)
                 .map(id => { const n = this._getNpc(id); return n ? { id, name: n.name || n.role, role: n.role || '', persona: Utils.PROMPTS.npcPersonaOneLine(n) } : null; })
                 .filter(Boolean);
+            // 他にスピーカーがいなければ反応は生成しない（音声付きリクエストを無駄に送らない）
+            if (otherSpeakers.length === 0) { this._removeSpaceTypingHint(); return; }
             const speakerPersonaSection = this._buildSpeakerPersonaSection(otherSpeakers.map(s => ({ name: s.name, persona: s.persona })));
             const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._spaceScan(space)) : (AppState.data.broadcast.worldSetting || '');
             const recentCtx = (space.messages || []).slice(-7, -1).map(m => `${m.speakerName}: ${m.content}`).join('\n');
@@ -794,16 +837,17 @@ ${items}
 
 スペース設定:
 - タイトル: 「${space.title}」
-- 他のスピーカー: ${otherSpeakers.map(s => `${s.name}（${s.role || ''}）`).join('、') || '（なし）'}
+- 他のスピーカー: ${otherSpeakers.map(s => (s.role && s.role !== s.name) ? `${s.name}（${s.role}）` : s.name).join('、')}
 ${speakerPersonaSection}
 作品設定:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
+※スピーカーは公式・関係者本人だが、公の場で言える範囲は上の制限と同じ。未公開の内容や今後の展開は漏らさないこと。
 
 ルール:
 - ユーザーが何語で話しても、必ず日本語で応答すること
-- 他のスピーカーから 1〜3 名が順番に反応（1人は必ず）
-- 各反応は 1〜3 文、自然な会話口調（「そうですね」「えーと」など含めて OK）
+- 他のスピーカーのうち 1〜3 名が反応する（1人は必ず）。全員が順番に答える必要はない
+- 各反応は自然な話し言葉で。相づちのようなひとことから 3 文程度まで
 - ${userIdent.name} の発言内容を踏まえること
 - 元の作品にないキャラ・ストーリーを捏造しない
 
@@ -812,9 +856,9 @@ ${recentCtx || '（始まったばかり）'}
 
 出力フォーマット（厳守、各反応ごとに 1 ブロック、必ず ---SMSG--- で区切る）:
 ---SMSG---
-SPEAKER: [名前]
+SPEAKER: [上記の他のスピーカーの名前と完全一致]
 CONTENT: [発言内容]
-ELAPSED: [+HH:MM:SS、直前から 30 秒〜2 分後]`;
+ELAPSED: [+HH:MM:SS、ユーザーの発言（${userMsg.elapsed || '直前'}）の数秒〜1分後]`;
 
             const messages = [{
                 role: 'user',
@@ -953,7 +997,7 @@ ELAPSED: [+HH:MM:SS、直前から 30 秒〜2 分後]`;
             this.showIdentityModal();
             return;
         }
-        const npcs = AppState.data.broadcast.officialNpcs || [];
+        const npcs = this._xNpcs();
         if (npcs.length === 0) {
             Utils.showToast(I18n.t('t.tw_add_npc_before_space', '放送局でNPCを追加してからスペースを開始できます'));
             return;
@@ -995,30 +1039,33 @@ ELAPSED: [+HH:MM:SS、直前から 30 秒〜2 分後]`;
             const allSpeakerIds = [...new Set([hostNpcId, ...speakerNpcIds].filter(Boolean))];
             const speakerNames = allSpeakerIds.map(id => { const n = npcs.find(x => x.id === id); return n ? (n.name || n.role) : id; });
             const speakerPersonaSection = this._buildSpeakerPersonaSection(allSpeakerIds.map(id => { const n = npcs.find(x => x.id === id); return n ? { name: n.name || n.role, persona: Utils.PROMPTS.npcPersonaOneLine(n) } : null; }));
+            const _hostNpc = npcs.find(x => x.id === (hostNpcId || allSpeakerIds[0]));
+            const hostLine = _hostNpc ? `\nホスト（進行役）: ${_hostNpc.name || _hostNpc.role}` : '';
             let plotContext = '';
             if (relatedPlotId) {
                 const plot = plots.find(p => p.id === relatedPlotId);
                 if (plot) plotContext = `\n関連エピソード：${plot.title}\n${plot.content || ''}`;
             }
             const systemPrompt = `あなたは日本語X（Twitter）スペース — ライブ音声ディスカッションをシミュレーションしています。
-スピーカー: ${speakerNames.join('、')}
+スピーカー: ${speakerNames.join('、')}${hostLine}
 スペースタイトル: 「${title}」${plotContext}
 ${speakerPersonaSection}
 作品設定（以下の事実のみ使用し、捏造しないこと）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
+※スピーカーは公式・関係者本人だが、公の場で言える範囲は上の制限と同じ。未公開の内容や今後の展開は漏らさないこと。
 ルール:
 - 8〜12件のメッセージを生成すること
 - カジュアルで自発的な音声会話スタイル（ツイートより短く、自然な話し言葉の日本語）
-- スピーカー同士がリアクションし合い、思い出や裏話を共有すること
+- スピーカー同士が相手の発言を受けて話すこと。相づちだけの短い発言や、話が少しそれる場面があってよい。全員が順番に同じ長さで話す形にしないこと
 - ストーリーイベントの捏造禁止
 - 動画演出（フラッシュバック・ナレーション・モンタージュ等）は観客向けの映像技法であり、スピーカーが実際に目撃したものではない。作中で実際に体験したことだけを語ること
-- ELAPSEDフォーマット: +HH:MM:SS、+00:01:00から開始、メッセージごとに1〜4分ずつ増加
+- ELAPSEDフォーマット: +HH:MM:SS、+00:01:00から開始。会話の間合いに合わせて、メッセージごとに数秒〜1分ほどずつ増加
 
 出力フォーマット（厳守）:
 ---SMSG---
 SPEAKER: [上記リストの名前と完全一致]
-CONTENT: [発言内容、1〜3文]
+CONTENT: [発言内容。相づちのようなひとことから3文程度まで]
 ELAPSED: [+HH:MM:SS]`;
             const response = await Utils.callChatAPI([{ role: 'user', content: 'スペースの会話を生成してください。' }], systemPrompt, null, 2048);
             const messages = this._parseSpaceMessages(response, npcs, allSpeakerIds);
@@ -1050,18 +1097,22 @@ ELAPSED: [+HH:MM:SS]`;
     _parseSpaceMessages(text, npcs, speakerIds) {
         const blocks = text.split(/---\s*SMSG\s*---/i).filter(b => b.trim());
         return blocks.map(block => {
-            const speakerM = block.match(/^SPEAKER:\s*(.+)$/m);
-            const contentM = block.match(/^CONTENT:\s*([\s\S]*?)(?=\nELAPSED:|\n---SMSG|$)/m);
-            const elapsedM = block.match(/^ELAPSED:\s*(.+)$/m);
-            const speakerName = speakerM ? speakerM[1].trim() : '';
+            // 留空の字段が次の行を吞まないよう [ \t]* で読む。CONTENT は複数行でも次の字段か块尾まで拾う
+            const speakerM = block.match(/^SPEAKER:[ \t]*(.+)$/m);
+            const contentM = block.match(/(?:^|\n)CONTENT:[ \t]*([\s\S]*?)(?=\n[ \t]*ELAPSED[ \t]*:|\n---SMSG|$)/);
+            const elapsedM = block.match(/^ELAPSED:[ \t]*(.+)$/m);
+            let speakerName = speakerM ? speakerM[1].trim() : '';
             const content = contentM ? contentM[1].trim() : '';
             const elapsed = elapsedM ? elapsedM[1].trim() : '';
             if (!content || !speakerName) return null;
-            const npc = (npcs || []).find(n => {
-                const name = (n.name || n.role || '').toLowerCase();
-                return speakerName.toLowerCase().includes(name) || name.includes(speakerName.toLowerCase());
-            });
+            // 発言者の照合：まず今回のスピーカーの中で完全一致、次に部分一致。他の NPC には広げない
+            const pool = (npcs || []).filter(n => (speakerIds || []).includes(n.id));
+            const label = n => (n.name || n.role || '').toLowerCase();
+            const sn = speakerName.toLowerCase();
+            const npc = pool.find(n => label(n) === sn)
+                || pool.find(n => { const name = label(n); return name && (sn.includes(name) || name.includes(sn)); });
             const speakerId = npc ? npc.id : (speakerIds[0] || null);
+            if (npc) speakerName = npc.name || npc.role || speakerName;   // 表示名は名簿の表記に揃える
             return { id: Utils.generateId(), speakerId, speakerName, content, elapsed, timestamp: Date.now() };
         }).filter(Boolean);
     },
@@ -1083,25 +1134,32 @@ ELAPSED: [+HH:MM:SS]`;
             const speakerNames = space.speakerNpcIds.map(id => { const n = npcs.find(x => x.id === id); return n ? (n.name || n.role) : id; });
             const speakerPersonaSection = this._buildSpeakerPersonaSection(space.speakerNpcIds.map(id => { const n = npcs.find(x => x.id === id); return n ? { name: n.name || n.role, persona: Utils.PROMPTS.npcPersonaOneLine(n) } : null; }));
             const existingMsgs = (space.messages || []).slice(-6).map(m => `${m.speakerName} [${m.elapsed}]: ${m.content}`).join('\n');
+            const _hostNpc = npcs.find(x => x.id === space.hostNpcId);
+            const hostLine = _hostNpc ? `\nホスト（進行役）: ${_hostNpc.name || _hostNpc.role}` : '';
+            // 関連エピソードは題名だけ伝える（本文は作品設定に含まれている）
+            const _relPlot = space.relatedPlotId ? (AppState.data.broadcast.plotProgress || []).find(p => p.id === space.relatedPlotId) : null;
+            const plotLine = _relPlot ? `\n関連エピソード：${_relPlot.title}` : '';
             const lastElapsed = space.messages?.length > 0 ? (space.messages[space.messages.length - 1].elapsed || '+00:10:00') : '+00:10:00';
             const systemPrompt = `あなたは日本語Xスペースの音声ディスカッションを続けています。
-スピーカー: ${speakerNames.join('、')}
-スペースタイトル: 「${space.title}」
+スピーカー: ${speakerNames.join('、')}${hostLine}
+スペースタイトル: 「${space.title}」${plotLine}
 ${speakerPersonaSection}
 作品設定:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
+※スピーカーは公式・関係者本人だが、公の場で言える範囲は上の制限と同じ。未公開の内容や今後の展開は漏らさないこと。
 直近の会話:
 ${existingMsgs}
 
-自然に続けること。最後の経過時間: ${lastElapsed} — 1〜4分ずつ増加を続けること。
+自然に続けること。最後の経過時間: ${lastElapsed} — 会話の間合いに合わせて、数秒〜1分ほどずつ増加を続けること。
 5〜7件の追加メッセージを生成すること。日本語のみ。イベントの捏造禁止。
+スピーカー同士が相手の発言を受けて話すこと。相づちだけの短い発言や、話が少しそれる場面があってよい。
 動画演出（フラッシュバック・ナレーション等）は観客向け映像技法であり、スピーカーが実際に目撃したものではない。
 
 出力フォーマット:
 ---SMSG---
-SPEAKER: [名前]
-CONTENT: [発言内容、1〜3文]
+SPEAKER: [上記リストの名前と完全一致]
+CONTENT: [発言内容。相づちのようなひとことから3文程度まで]
 ELAPSED: [+HH:MM:SS]`;
             const response = await Utils.callChatAPI([{ role: 'user', content: '続きを生成してください。' }], systemPrompt, null, 1536);
             const newMsgs = this._parseSpaceMessages(response, npcs, space.speakerNpcIds);

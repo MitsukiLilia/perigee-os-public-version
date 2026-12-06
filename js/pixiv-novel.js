@@ -213,23 +213,29 @@ const PixivNovel = {
         const cpInfo = (typeof Broadcast !== 'undefined' && Broadcast.getCP) ? Broadcast.getCP() : {};
 
         const stylesList = styles.map(s => `- ${s.id}: ${s.name}（${s.description}）`).join('\n');
-        const cpHint = cpInfo.hasCP ? `${cpInfo.cpCharA}×${cpInfo.cpCharB}（${cpInfo.cpNickname || ''}）` : '（CP 未设定）';
+        const cpHint = cpInfo.hasCP ? `${cpInfo.cpCharA}×${cpInfo.cpCharB}${cpInfo.cpNickname ? `（${cpInfo.cpNickname}）` : ''}` : '（CP 未設定）';
+
+        // 被拉黑的写手：新写手不重名、也不走同样的口味（v2.290）
+        const blockedWriters = ((AppState.data.twitterData && AppState.data.twitterData.blockedUsers) || []).filter(b => (b.tags && b.tags.length) || b.bio);
+        const blockedHint = blockedWriters.length
+            ? `\n\nユーザーがブロックした作家（同じ名前・handle は使わないこと。同じ嗜好の作家も作らないこと — 下記のタグの組み合わせ・自己紹介の傾向は避け、別の関心を持つ作家にすること）：\n${blockedWriters.map(b => `- ${b.author || '？'}（${b.handle || '@?'}） タグ: ${(b.tags || []).join('、') || 'なし'}${b.bio ? ' ／ ' + b.bio.replace(/\n/g, ' ').slice(0, 80) : ''}`).join('\n')}`
+            : '';
 
         const systemPrompt = `あなたは虚構の同人作家 NPC を生成するアシスタントです。
 以下の世界観と CP 設定に基づき、${count}人の虚構の pixiv 同人作家 NPC を生成してください。
 
-要求：
-- 多様化された日式 handle（@xxx_zz、@yorukami_03、@illustr_mimi 等のような）
-- 名前は日式昵称・平仮名・片仮名・ローマ字混搭で多様化
-- 文風は以下のリストから割り当て（${count}人で分布を均等に）
-- contentTags は世界観の主要 CP / キャラクター名から 1-3 個選んで偏好として設定
-- promoteStyle は分布: active 30% / occasional 50% / shy 20%
-- bio は 1-2 文の日式 self-intro（例：「${cpInfo.cp || 'XX'}沼って数年、たまに短編書きます」）
+要件：
+- HANDLE は日本の同人アカウントらしい @英数字 の形式にし、互いに似ないようにする
+- NAME はひらがな・カタカナ・漢字・ローマ字を取り混ぜ、互いに似ないようにする
+- 文体は以下の一覧から割り当てる（${count}人で偏らないように）
+- CONTENT_TAGS は世界観の主要 CP / キャラクター名から 1〜3 個選び、その作家の好みとして設定する
+- PROMOTE_STYLE の分布: active 30% / occasional 50% / shy 20%
+- BIO は 1〜2 文の自己紹介。何が好きで、どんなものをどのくらい書く人なのかが伝わるように
 
 世界観：
 ${worldContext}
 
-CP 設定: ${cpHint}
+CP 設定: ${cpHint}${blockedHint}
 
 利用可能な文風 style.id 一覧：
 ${stylesList}
@@ -336,6 +342,10 @@ ${count}人分繰り返してください。`;
         if (novelBtn) novelBtn.style.display = tab === 'novel' ? '' : 'none';
         if (illustBtn) illustBtn.style.display = tab === 'illust' ? '' : 'none';
 
+        // 用户页没有搜索栏（真 pixiv 的个人页不带搜索）；小说/插画标签保持原样
+        const searchBar = document.querySelector('#pixiv-novel .pixiv-search-bar');
+        if (searchBar) searchBar.style.display = tab === 'user' ? 'none' : '';
+
         // 如果切换到插画tab，初始化插画模块
         if (tab === 'illust' && typeof PixivIllust !== 'undefined') {
             PixivIllust.init();
@@ -432,12 +442,13 @@ ${count}人分繰り返してください。`;
             novels = novels.filter(n => n.isSerial);
         }
 
-        // 搜索过滤
-        if (this.searchQuery) {
+        // 搜索过滤（开头的 # 不算进搜索词：带不带 # 搜到的是同一批）
+        const q = (this.searchQuery || '').replace(/^[#＃]+/, '').trim();
+        if (q) {
             novels = novels.filter(n =>
-                (n.title || '').toLowerCase().includes(this.searchQuery) ||
-                (n.author || '').toLowerCase().includes(this.searchQuery) ||
-                (n.tags || []).some(t => t.toLowerCase().includes(this.searchQuery))
+                (n.title || '').toLowerCase().includes(q) ||
+                (n.author || '').toLowerCase().includes(q) ||
+                (n.tags || []).some(t => String(t || '').toLowerCase().includes(q))
             );
         }
 
@@ -483,15 +494,15 @@ ${count}人分繰り返してください。`;
             </div>
             <div class="pixiv-card-content">
                 <div class="pixiv-card-title">${titleDisplay}</div>
-                <div class="pixiv-card-author">by ${novel.author_npc_id ? `<a class="pixiv-novel-author-link" onclick="event.stopPropagation();Twitter.openFanProfile('${_esc(novel.author_npc_id)}')">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</a>` : _esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}${novel.isUserCreated ? ' ✓' : ''}</div>
+                <div class="pixiv-card-author">by ${novel.author_npc_id ? `<a class="pixiv-novel-author-link" onclick="event.stopPropagation();PixivNovel.openAuthorProfile('${this._jsArg(novel.author_npc_id)}')">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</a>` : _esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}${novel.isUserCreated ? ' ✓' : ''}</div>
                 <div class="pixiv-card-info">
                     <span>${I18n.t('pixiv.word_count_format', {n: totalWords.toLocaleString()})}</span>
-                    ${(novel.tags || []).slice(0, 3).map(t => `<span class="pixiv-card-tag">#${_esc(t.replace(/^#/, ''))}</span>`).join(' ')}
+                    ${(novel.tags || []).slice(0, 3).map(t => `<span class="pixiv-card-tag"${this._tagLinkAttr(t)}>#${_esc(t.replace(/^#/, ''))}</span>`).join(' ')}
                 </div>
                 <div class="pixiv-card-bottom">
                     <span class="pixiv-card-hearts">♡ ${novel.hearts || 0}</span>
                     <span style="font-size:11px;color:var(--text-secondary);">${timeAgo}</span>
-                    <span class="pixiv-card-bookmark">${isFav ? '★' : '☆'}</span>
+                    <span class="pixiv-card-bookmark" role="button" aria-pressed="${isFav ? 'true' : 'false'}" aria-label="${I18n.t('pixiv.reader_bookmark', '收藏')}" onclick="event.stopPropagation();PixivNovel.toggleFavorite('${novel.id}')">${isFav ? '★' : '☆'}</span>
                 </div>
             </div>
         </div>`;
@@ -556,8 +567,11 @@ ${count}人分繰り返してください。`;
         const editNovelBtn = document.getElementById('pixivEditNovelInfoBtn');
         const editChapterBtn = document.getElementById('pixivEditChapterContentBtn');
         if (novel.isUserCreated) {
-            editNovelBtn.style.display = 'block';
+            // 短篇只留「编辑正文」一个入口（标题在那里改、保存时同步到小说标题）；连载两个都留
+            editNovelBtn.style.display = novel.isSerial ? 'block' : 'none';
             editChapterBtn.style.display = 'block';
+            editNovelBtn.onclick = () => PixivNovel.showEditNovelModal();
+            editChapterBtn.onclick = () => PixivNovel.showEditChapterModal();
         } else {
             editNovelBtn.style.display = 'none';
             editChapterBtn.style.display = 'none';
@@ -577,12 +591,12 @@ ${count}人分繰り返してください。`;
             ? `<div class="pixiv-novel-synopsis">${_esc(synopsisExcerpt).replace(/\n/g, ' ')}${synopsisHasMore ? '…' : ''}${synopsisHasMore ? ` <button class="pixiv-synopsis-more" onclick="PixivNovel.showNovelDetail()">${I18n.t('pixiv.show_more', '显示更多')}</button>` : ''}</div>`
             : '';
         const authorLink = novel.author_npc_id
-            ? `<a class="pixiv-novel-author-link" onclick="event.stopPropagation();Twitter.openFanProfile('${_esc(novel.author_npc_id)}')">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</a>`
+            ? `<a class="pixiv-novel-author-link" onclick="event.stopPropagation();PixivNovel.openAuthorProfile('${this._jsArg(novel.author_npc_id)}')">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</a>`
             : _esc(novel.author || I18n.t('pixiv.anonymous', '匿名'));
         const originalTag = novel.isUserCreated
             ? ` <span style="color:var(--accent-color); font-size:0.8em;">(✓ ${I18n.t('pixiv.original_tag', '原创')})</span>`
             : '';
-        const tagsHtml = `<div class="novel-tags">${(novel.tags || []).map(t => `<span class="pixiv-card-tag">#${_esc(t.replace(/^#/, ''))}</span>`).join('')}</div>`;
+        const tagsHtml = `<div class="novel-tags">${(novel.tags || []).map(t => `<span class="pixiv-card-tag"${this._tagLinkAttr(t)}>#${_esc(t.replace(/^#/, ''))}</span>`).join('')}</div>`;
 
         if (novel.isSerial) {
             // 连载：Pixiv 风格 — 系列名 + 系列入口 + 当前章节标题
@@ -607,14 +621,10 @@ ${count}人分繰り返してください。`;
                 </div>
             `;
         } else {
-            // 短篇（Phase 2：加封面 + 系列入口占位 + 简介）
+            // 短篇（封面 + 标题 + 简介；单篇作品没有系列行）
             infoDiv.innerHTML = `
                 ${coverHtml}
                 <div class="pixiv-novel-info-text">
-                    <div class="pixiv-series-row">
-                        <span class="pixiv-series-name">${_esc(novel.title)}</span>
-                        <button class="pixiv-series-link" onclick="PixivNovel.showStandaloneToast()">${I18n.t('pixiv.series_entry', '系列 ›')}</button>
-                    </div>
                     <div class="novel-title">${_esc(novel.title)}</div>
                     <div class="novel-author">by ${authorLink}${originalTag}</div>
                     <div class="novel-meta">
@@ -657,14 +667,14 @@ ${count}人分繰り返してください。`;
                     </svg>
                     <span>${I18n.t('pixiv.reader_bookmark', '收藏')}</span>
                 </button>
-                <button class="pixiv-reader-btn" onclick="${novel.isSerial ? `PixivNovel.showSeriesToc('${novel.id}')` : 'PixivNovel.showStandaloneToast()'}" aria-label="${I18n.t('pixiv.reader_toc', '目录')}">
+                ${novel.isSerial ? `<button class="pixiv-reader-btn" onclick="PixivNovel.showSeriesToc('${novel.id}')" aria-label="${I18n.t('pixiv.reader_toc', '目录')}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
                         <line x1="4" y1="6" x2="20" y2="6" />
                         <line x1="4" y1="12" x2="20" y2="12" />
                         <line x1="4" y1="18" x2="20" y2="18" />
                     </svg>
                     <span>${I18n.t('pixiv.reader_toc', '目录')}</span>
-                </button>
+                </button>` : ''}
                 <button class="pixiv-reader-btn" onclick="PixivNovel.toggleReaderMoreSheet()" aria-label="${I18n.t('pixiv.reader_more', '更多')}">
                     <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
                         <circle cx="5" cy="12" r="2" />
@@ -737,6 +747,7 @@ ${count}人分繰り返してください。`;
             const fan = (AppState.data.twitterData?.fanFriends || [])
                 .find(f => f.id === novel.author_npc_id);
             if (fan) {
+                avatarImage = fan.avatarImage || null;   // 推特那边给这位作者传过头像的话，这里用同一张
                 avatarColor = fan.avatarColor || avatarColor;
                 letter = (fan.name || letter).charAt(0).toUpperCase();
             }
@@ -767,6 +778,10 @@ ${count}人分繰り返してください。`;
             el.style.background = avatarColor;
             el.style.color = '#fff';
         }
+        // 有名册作者时头像可点进主页；自建/无名册作者保持纯展示
+        const npcId = novel.author_npc_id || '';
+        el.onclick = npcId ? (e) => { if (e && e.stopPropagation) e.stopPropagation(); PixivNovel.openAuthorProfile(npcId); } : null;
+        el.style.cursor = npcId ? 'pointer' : '';
     },
 
     // ===== 作者头像 HTML（detail modal 用、不操作 DOM）=====
@@ -774,10 +789,68 @@ ${count}人分繰り返してください。`;
         const { avatarImage, avatarColor, letter } = this._resolveAuthorAvatar(novel);
         const _esc = s => Utils.escapeHtml(s || '');
         const cls = `pixiv-reader-author-avatar ${sizeClass || ''}`.trim();
+        // 有名册作者时头像自带进主页的点击（_authorLinkAttr 对空 id 返回空串）
+        const link = this._authorLinkAttr(novel.author_npc_id);
         if (avatarImage) {
-            return `<div class="${cls}"><img src="${_esc(avatarImage)}" alt=""></div>`;
+            return `<div class="${cls}"${link}><img src="${_esc(avatarImage)}" alt=""></div>`;
         }
-        return `<div class="${cls}" style="background:${_esc(avatarColor)};color:#fff;">${_esc(letter)}</div>`;
+        return `<div class="${cls}"${link} style="background:${_esc(avatarColor)};color:#fff;">${_esc(letter)}</div>`;
+    },
+
+    // ===== 作者主页统一入口 =====
+    // 拼进单引号 onclick 字符串的值：先做 JS 字符串层转义（反斜杠先于单引号），再过 Utils.escapeHtml。
+    // 浏览器先做 HTML 实体解码再当 JS 解析，所以 &#39; 解码后前面仍带着反斜杠，不会击穿字符串。
+    _jsArg(s) {
+        return Utils.escapeHtml(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+    },
+    // 头像/作者名上的点击属性；npcId 为空返回空串（保持纯展示）。指针样式由 css [data-pixiv-author] 给
+    _authorLinkAttr(npcId) {
+        if (!npcId) return '';
+        return ` data-pixiv-author="1" onclick="event.stopPropagation();PixivNovel.openAuthorProfile('${this._jsArg(npcId)}')"`;
+    },
+    // 从 Pixiv 进作者（同人作者）主页：收起 Pixiv 自己的弹层，把返回目标设成当前所在屏
+    openAuthorProfile(npcId) {
+        if (!npcId || typeof Twitter === 'undefined' || typeof Twitter.openFanProfile !== 'function') return;
+        // 名册里已经没有这位作者（被删除/拉黑）时不跳转，否则主页渲染会直接落到推特首页
+        const exists = (AppState.data.twitterData?.fanFriends || []).some(f => f.id === npcId);
+        if (!exists) return;
+        document.getElementById('pixivDetailModal')?.classList.remove('active');
+        document.getElementById('pixivTocModal')?.classList.remove('active');
+        this.closeReaderMoreSheet();
+        const from = AppState.currentScreen === 'pixiv-reader' ? 'pixiv-reader' : 'pixiv-novel';
+        Twitter.openFanProfile(npcId, from);
+    },
+
+    // ===== 标签可点：点了就搜这个标签 =====
+    // 标签通不通得过过滤（带 # 和去掉 # 的写法都要过）。通不过的保持纯展示：不可点、也不触发搜索
+    _isTagSearchable(tag) {
+        const raw = String(tag == null ? '' : tag).trim();
+        const bare = raw.replace(/^[#＃]+/, '').trim();
+        if (!bare) return false;
+        return this._filterYumeTags([raw, bare]).length === 2;
+    },
+    // 标签上的点击属性；通不过过滤返回空串。指针样式由 css [data-pixiv-tag] 给
+    _tagLinkAttr(tag) {
+        if (!this._isTagSearchable(tag)) return '';
+        return ` data-pixiv-tag="1" onclick="event.stopPropagation();PixivNovel.searchByTag('${this._jsArg(tag)}')"`;
+    },
+    // 收起 Pixiv 自己的弹层 → 人在阅读器就先回主页 → 切到「小说」→ 把标签填进搜索框并搜索。
+    // 回主页时 init() 会清空搜索框和搜索词，所以填词和搜索必须排在它之后
+    searchByTag(tag) {
+        if (!this._isTagSearchable(tag)) return;
+        const word = String(tag).trim().replace(/^[#＃]+/, '').trim();
+        document.getElementById('pixivDetailModal')?.classList.remove('active');
+        document.getElementById('pixivTocModal')?.classList.remove('active');
+        this.closeTocMoreSheet();
+        if (AppState.currentScreen === 'pixiv-reader') {
+            this.closeReader();          // 内含收起更多菜单；Navigation.goTo 同步跑完 init()
+        } else {
+            this.closeReaderMoreSheet();
+        }
+        if (this.currentMainTab !== 'novel') this.switchMainTab('novel');
+        const input = document.getElementById('pixivSearchInput');
+        if (input) input.value = word;
+        this.search(word);
     },
 
     // ===== 封面 hash 色（基于 title char code 求和、稳定）=====
@@ -828,7 +901,7 @@ ${count}人分繰り返してください。`;
             : '';
 
         const tagsHtml = (novel.tags || [])
-            .map(t => `<span class="pixiv-card-tag">#${_esc(t.replace(/^#/, ''))}</span>`)
+            .map(t => `<span class="pixiv-card-tag"${this._tagLinkAttr(t)}>#${_esc(t.replace(/^#/, ''))}</span>`)
             .join('');
 
         // v2.74.3 新增：同系列其他章节缩略图网格（仅长篇）
@@ -844,7 +917,7 @@ ${count}人分繰り返してください。`;
                     <div class="pixiv-detail-author-row">
                         ${authorAvatarHtml}
                         <div class="pixiv-detail-author-info">
-                            <div class="pixiv-detail-author-name">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</div>
+                            <div class="pixiv-detail-author-name"${this._authorLinkAttr(authorNpcId)}>${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</div>
                         </div>
                         ${followBtnHtml}
                     </div>
@@ -866,7 +939,7 @@ ${count}人分繰り返してください。`;
             : `<div class="pixiv-detail-author-card">
                 ${authorAvatarHtml}
                 <div class="pixiv-detail-author-info">
-                    <div class="pixiv-detail-author-name">${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</div>
+                    <div class="pixiv-detail-author-name"${this._authorLinkAttr(authorNpcId)}>${_esc(novel.author || I18n.t('pixiv.anonymous', '匿名'))}</div>
                 </div>
                 ${followBtnHtml}
             </div>`;
@@ -917,9 +990,17 @@ ${count}人分繰り返してください。`;
         if (novel && document.getElementById('pixivChapterBody')) {
             this.renderChapterContent(novel);
         }
-    },
-    showStandaloneToast() {
-        Utils.showToast(I18n.t('pixiv.standalone_novel_toast', '这是单篇作品'));
+        // 用户页「关注」列表：就地改按钮，不重画列表（取关的那一行留在原地、可以点回来）
+        document.querySelectorAll('#pixivFollowListSubScreen .pixiv-follow-row-btn').forEach(btn => {
+            const followed = this._isAuthorFollowed(btn.getAttribute('data-npc-id'));
+            btn.classList.toggle('active', followed);
+            btn.textContent = followed
+                ? I18n.t('pixiv.detail_following_btn', 'フォロー中')
+                : I18n.t('pixiv.detail_follow_btn', '+ 关注');
+        });
+        // 个人页面开在关注列表下面时，「N 关注」跟着变
+        const selfCount = document.querySelector('#pixivSelfProfileSubScreen .pixiv-self-follow');
+        if (selfCount) selfCount.innerHTML = this._selfFollowCountHtml();
     },
 
     // ===== 兼容 v2.74.0 占位入口（HTML onclick 仍调这个名字、Phase 2 起跳真 modal）=====
@@ -957,7 +1038,7 @@ ${count}人分繰り返してください。`;
 
         // 点击正文区切换显示
         this._immersiveClickHandler = (e) => {
-            if (e.target.closest('button, a, details, summary, .pixiv-chapter-controls, .pixiv-chapter-nav, .pixiv-next-chapter-wrap, .pixiv-toc-item, input, textarea, select, .pixiv-series-row, .pixiv-novel-author-link')) return;
+            if (e.target.closest('button, a, details, summary, .pixiv-chapter-controls, .pixiv-chapter-nav, .pixiv-next-chapter-wrap, .pixiv-toc-item, input, textarea, select, .pixiv-series-row, .pixiv-novel-author-link, [data-pixiv-tag]')) return;
             this._setImmersive(!this._immersiveHidden);
         };
         content.addEventListener('click', this._immersiveClickHandler);
@@ -990,6 +1071,7 @@ ${count}人分繰り返してください。`;
         const data = AppState.data.pixivData;
         const novel = (data.novels || []).find(n => n.id === novelId);
         if (!novel) return;
+        this.closeTocMoreSheet();   // 目录重开/重画时「⋯」菜单一律回到收起
 
         const _esc = s => Utils.escapeHtml(s || '');
         const chapters = novel.chapters || [];
@@ -1019,7 +1101,7 @@ ${count}人分繰り返してください。`;
 
         // tag chip（章节列表中各章共用 novel.tags）
         const tagChipsHtml = (novel.tags || [])
-            .map(t => `<span class="pixiv-toc-item-tag">#${_esc(t.replace(/^#/, ''))}</span>`)
+            .map(t => `<span class="pixiv-toc-item-tag"${this._tagLinkAttr(t)}>#${_esc(t.replace(/^#/, ''))}</span>`)
             .join('');
 
         const chaptersHtml = chapters.map((ch, i) => {
@@ -1058,9 +1140,9 @@ ${count}人分繰り返してください。`;
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:22px;height:22px;"><polyline points="15 18 9 12 15 6"/></svg>
                 </button>
                 ${authorAvatarHtml}
-                <span class="pixiv-toc-author-name">${authorName}</span>
+                <span class="pixiv-toc-author-name"${this._authorLinkAttr(authorNpcId)}>${authorName}</span>
                 ${authorFollowBtnHtml}
-                <button class="pixiv-toc-more" aria-label="${I18n.t('pixiv.toc_more', '更多')}">⋯</button>
+                <button class="pixiv-toc-more" onclick="PixivNovel.toggleTocMoreSheet('${this._jsArg(novel.id)}')" aria-label="${I18n.t('pixiv.toc_more', '更多')}">⋯</button>
             </div>
             <div class="pixiv-toc-series-section">
                 <h2 class="pixiv-toc-series-title">${_esc(novel.title)}</h2>
@@ -1074,6 +1156,75 @@ ${count}人分繰り返してください。`;
             <div class="pixiv-toc-list">${chaptersHtml}</div>
         `;
         document.getElementById('pixivTocModal').classList.add('active');
+    },
+
+    // ===== 系列目录右上角「⋯」菜单：针对整个系列的操作（观感同阅读器的「更多」菜单）=====
+    // 菜单节点在 #pixivTocModal 里（index.html），所以盖在目录上面。只认传进来的 novelId
+    toggleTocMoreSheet(novelId) {
+        const sheet = document.getElementById('pixivTocMoreSheet');
+        const backdrop = document.getElementById('pixivTocMoreBackdrop');
+        if (!sheet || !backdrop) return;
+        if (sheet.classList.contains('open')) { this.closeTocMoreSheet(); return; }
+
+        const novel = (AppState.data.pixivData.novels || []).find(n => n.id === novelId);
+        if (!novel) return;
+        const id = this._jsArg(novel.id);
+        const editItem = novel.isUserCreated
+            ? `<button class="pixiv-reader-more-item" data-action="edit" onclick="PixivNovel.tocMoreAction('edit','${id}')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+                <span>${I18n.t('pixiv.edit_novel_h3', '编辑小说信息')}</span>
+            </button>`
+            : '';
+
+        sheet.innerHTML = `
+            <div class="pixiv-reader-more-grip"></div>
+            <button class="pixiv-reader-more-item" data-action="share" onclick="PixivNovel.tocMoreAction('share','${id}')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+                <span>${I18n.t('pixiv.toc_more_share', '分享到揭示板')}</span>
+            </button>
+            <button class="pixiv-reader-more-item" data-action="txt" onclick="PixivNovel.tocMoreAction('txt','${id}')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span>${I18n.t('pixiv.toc_more_txt', '导出 TXT（整个系列）')}</span>
+            </button>
+            ${editItem}
+            <button class="pixiv-reader-more-item danger" data-action="delete" onclick="PixivNovel.tocMoreAction('delete','${id}')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span>${I18n.t('pixiv.toc_more_delete', '删除整个系列')}</span>
+            </button>
+        `;
+        backdrop.classList.add('open');
+        sheet.classList.add('open');
+    },
+
+    closeTocMoreSheet() {
+        const sheet = document.getElementById('pixivTocMoreSheet');
+        const backdrop = document.getElementById('pixivTocMoreBackdrop');
+        if (sheet) sheet.classList.remove('open');
+        if (backdrop) backdrop.classList.remove('open');
+    },
+
+    // 菜单项统一入口：先收起菜单，再对「这一本」执行。全部走现成函数
+    tocMoreAction(action, novelId) {
+        this.closeTocMoreSheet();
+        const findNovel = () => (AppState.data.pixivData.novels || []).find(n => n.id === novelId);
+        const novel = findNovel();
+        if (!novel) return;
+        const tocModal = document.getElementById('pixivTocModal');
+        if (action === 'share') {
+            this.shareToForum(novelId);
+        } else if (action === 'txt') {
+            this._exportNovelTextAll(novel);          // 全部章节合并成一个文件，不弹「本章 / 整本」选择
+        } else if (action === 'edit') {
+            // 编辑弹窗和目录是同一层，目录开着会把它盖住：先收起目录，保存后回到阅读器（会重画）
+            if (tocModal) tocModal.classList.remove('active');
+            this.showEditNovelModal(novelId);
+        } else if (action === 'delete') {
+            this.deleteNovel(novelId);                // 自带确认；确认后删除并回到 Pixiv 主页
+            if (findNovel()) return;                  // 取消了：目录原样留着
+            if (tocModal) tocModal.classList.remove('active');
+            document.getElementById('pixivDetailModal')?.classList.remove('active');
+            this._teardownImmersiveScroll();
+        }
     },
 
     // ===== 每章独立点赞切换（v2.75.0 Phase 3）=====
@@ -1141,6 +1292,7 @@ ${count}人分繰り返してください。`;
         if (!host) return null;
         const existed = document.getElementById(id);
         if (existed) existed.remove();
+        if (id === 'pixivFavSubScreen') this._releaseFavIllustUrls();
         const node = document.createElement('div');
         node.id = id;
         node.className = 'pixiv-sub-screen';
@@ -1151,6 +1303,15 @@ ${count}人分繰り返してください。`;
     _closeSubScreen(id) {
         const n = document.getElementById(id);
         if (n) n.remove();
+        if (id === 'pixivFavSubScreen') this._releaseFavIllustUrls();
+    },
+    // 收藏页「插画·漫画」标签的图片地址：自己登记的 blob URL，子页关闭/切标签/重画时统一回收。
+    // 同时作废在途的异步渲染（令牌 +1），取图回来发现令牌变了就不再写 DOM。
+    _FAV_ILLUST_SCOPE: 'pixiv-fav-illust',
+    _favIllustToken: 0,
+    _releaseFavIllustUrls() {
+        this._favIllustToken++;
+        Utils.revokeBlobScope(this._FAV_ILLUST_SCOPE);
     },
 
     // v2.76.3: 把设置内容节点搬回 pixivPageUser（防止被 subScreen remove 连带删除、binding 丢失）
@@ -1167,15 +1328,34 @@ ${count}人分繰り返してください。`;
     _cleanupSubScreens() {
         this._restoreSettingsContent();
         document.querySelectorAll('#pixiv-novel .pixiv-sub-screen').forEach(n => n.remove());
+        this._releaseFavIllustUrls();
     },
 
     // ===== 个人首页 hero 渲染（每次切到 user 页时调用）=====
-    renderProfileHome() {
+    // 玩家自己的名字和头像（用户页 hero 和「个人页面」子页共用）
+    _selfProfile() {
         const t = AppState.data.twitterData || {};
         const userName = t.userName || 'Perigee 用户';
-        const userAvatarImage = t.userAvatarImage || null;
-        const userAvatarColor = t.userAvatarColor || '#9c8cf6';
-        const userAvatarLetter = (t.userAvatarLetter || userName || 'P').charAt(0).toUpperCase();
+        return {
+            userName,
+            userAvatarImage: t.userAvatarImage || null,
+            userAvatarColor: t.userAvatarColor || '#9c8cf6',
+            userAvatarLetter: (t.userAvatarLetter || userName || 'P').charAt(0).toUpperCase(),
+        };
+    },
+    // 关注中的同人作者（followedNpcIds 里还混着官方角色，只算名册里的作者）。关注列表和个人页面的「N 关注」同一口径
+    _followedAuthors() {
+        const t = AppState.data.twitterData || {};
+        const fans = t.fanFriends || [];
+        return (t.followedNpcIds || []).map(id => fans.find(f => f.id === id)).filter(Boolean);
+    },
+    // 玩家自己投稿的作品。作品管理和个人页面的「小说」一节同一口径
+    _myNovels() {
+        return (AppState.data.pixivData.novels || []).filter(n => n.isUserCreated);
+    },
+
+    renderProfileHome() {
+        const { userName, userAvatarImage, userAvatarColor, userAvatarLetter } = this._selfProfile();
 
         const avatarEl = document.getElementById('pixivProfileAvatar');
         const nameEl = document.getElementById('pixivProfileName');
@@ -1204,19 +1384,96 @@ ${count}人分繰り返してください。`;
     },
 
     // ===== 收藏独立页 =====
-    openFavoritesPage() {
+    // tab: 'novel'（默认）| 'illust'。两个胶囊互相切换＝带着另一个 tab 重开本页
+    openFavoritesPage(tab) {
+        tab = tab === 'illust' ? 'illust' : 'novel';
+        this._favTab = tab;
         const data = AppState.data.pixivData;
-        const favIds = data.favorites || [];
-        const favNovels = (data.novels || []).filter(n => favIds.includes(n.id));
         const header = this._subScreenHeaderHtml('pixiv.profile_favorites', '收藏', "PixivNovel._closeSubScreen('pixivFavSubScreen')");
         const subTabs = `<div class="pixiv-sub-tab-row">
-            <button class="pixiv-sub-tab" onclick="PixivNovel.showProfilePlaceholder('illust_tab')">${I18n.t('pixiv.sub_tab_illust', '插画·漫画')}</button>
-            <button class="pixiv-sub-tab active">${I18n.t('pixiv.sub_tab_novel', '小说')}</button>
+            <button class="pixiv-sub-tab${tab === 'illust' ? ' active' : ''}" onclick="PixivNovel.openFavoritesPage('illust')">${I18n.t('pixiv.sub_tab_illust', '插画·漫画')}</button>
+            <button class="pixiv-sub-tab${tab === 'novel' ? ' active' : ''}" onclick="PixivNovel.openFavoritesPage('novel')">${I18n.t('pixiv.sub_tab_novel', '小说')}</button>
         </div>`;
-        const listHtml = favNovels.length === 0
-            ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_favorites', '尚无收藏')}</div>`
-            : `<div class="pixiv-sub-list">${favNovels.map(n => this._renderProfileNovelRow(n)).join('')}</div>`;
-        this._openSubScreen('pixivFavSubScreen', header + subTabs + listHtml);
+        let bodyHtml;
+        let favIllusts = null;
+        if (tab === 'illust') {
+            // 记下每张图在原数组里的身份（id），点开时再换算成原数组下标
+            favIllusts = (data.illustrations || []).filter(img => img && img.isFavorite);
+            bodyHtml = favIllusts.length === 0
+                ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_fav_illusts', '尚无收藏的插画')}</div>`
+                : `<div class="pixiv-fav-illust-grid" id="pixivFavIllustGrid"></div>`;
+        } else {
+            const favIds = data.favorites || [];
+            const favNovels = (data.novels || []).filter(n => favIds.includes(n.id));
+            bodyHtml = favNovels.length === 0
+                ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_favorites', '尚无收藏')}</div>`
+                : `<div class="pixiv-sub-list">${favNovels.map(n => this._renderProfileNovelRow(n)).join('')}</div>`;
+        }
+        // _openSubScreen 会先回收上一次的插画地址并作废在途渲染
+        this._openSubScreen('pixivFavSubScreen', header + subTabs + bodyHtml);
+        if (favIllusts && favIllusts.length > 0) this._renderFavIllusts(favIllusts);
+    },
+
+    // 收藏插画网格（异步取图）。不走 IllustGallery.getUrl 的共享缓存——插画页重画会把那批地址作废
+    async _renderFavIllusts(favIllusts) {
+        const token = this._favIllustToken;
+        const scope = this._FAV_ILLUST_SCOPE;
+        const blobs = await Promise.all(favIllusts.map(img =>
+            Promise.resolve().then(() => IllustGallery.getBlob(img.id)).catch(() => null)));
+        // 取图期间子页可能已关、已切回小说标签、或已重开过一次：令牌变了就放弃
+        if (token !== this._favIllustToken || this._favTab !== 'illust') return;
+        const grid = document.getElementById('pixivFavIllustGrid');
+        if (!grid) return;
+        const _esc = s => Utils.escapeHtml(s || '');
+        // 取不到图片数据的条目不画（不留坏图）
+        const cards = favIllusts.map((img, i) => {
+            if (!blobs[i]) return '';
+            const url = Utils.trackBlobUrl(URL.createObjectURL(blobs[i]), scope);
+            return `<div class="pixiv-fav-illust-card" onclick="PixivNovel.viewFavIllust('${this._jsArg(img.id)}')"><img src="${_esc(url)}" alt=""></div>`;
+        }).join('');
+        if (cards) {
+            grid.innerHTML = cards;
+        } else {
+            grid.outerHTML = `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_fav_illusts', '尚无收藏的插画')}</div>`;
+        }
+    },
+
+    // 看大图：PixivIllust.viewImage 要的是原数组下标。按 id 现查，后台生图往数组头插新图也不会点错
+    viewFavIllust(illustId) {
+        if (typeof PixivIllust === 'undefined') return;
+        const realIdx = (AppState.data.pixivData.illustrations || []).findIndex(img => img && img.id === illustId);
+        if (realIdx === -1) return;
+        PixivIllust.viewImage(realIdx);
+    },
+
+    // ===== 用户页「关注」列表：关注中的同人作者（followedNpcIds 里还混着官方角色，这里只列名册里的作者）=====
+    openFollowListPage() {
+        const authors = this._followedAuthors();
+        const header = this._subScreenHeaderHtml('pixiv.profile_follow', '关注', "PixivNovel._closeSubScreen('pixivFollowListSubScreen')");
+        const listHtml = authors.length === 0
+            ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_follow_list', '尚未关注任何作者')}</div>`
+            : `<div class="pixiv-sub-list">${authors.map(f => this._renderFollowUserRow(f)).join('')}</div>`;
+        this._openSubScreen('pixivFollowListSubScreen', header + listHtml);
+    },
+
+    _renderFollowUserRow(fan) {
+        const _esc = s => Utils.escapeHtml(s || '');
+        const name = fan.name || '';
+        const avatarHtml = fan.avatarImage
+            ? `<div class="pixiv-follow-row-avatar"><img src="${_esc(fan.avatarImage)}" alt=""></div>`
+            : `<div class="pixiv-follow-row-avatar" style="background:${_esc(fan.avatarColor || this._hashColor(name))}">${_esc((name || '?').charAt(0).toUpperCase())}</div>`;
+        const workCount = (AppState.data.pixivData?.novels || []).filter(n => n.author_npc_id === fan.id).length;
+        const followed = this._isAuthorFollowed(fan.id);
+        const idArg = this._jsArg(fan.id);
+        const open = `PixivNovel.openAuthorProfile('${idArg}')`;
+        return `<div class="pixiv-follow-row" role="button" tabindex="0" onclick="${open}" onkeydown="if(event.target===this&amp;&amp;(event.key==='Enter'||event.key===' ')){event.preventDefault();${open}}">
+            ${avatarHtml}
+            <div class="pixiv-follow-row-main">
+                <div class="pixiv-follow-row-name">${_esc(name)}</div>
+                ${workCount > 0 ? `<div class="pixiv-follow-row-sub">${I18n.t('pixiv.follow_list_works', {n: workCount})}</div>` : ''}
+            </div>
+            <button class="pixiv-detail-follow-btn pixiv-follow-row-btn${followed ? ' active' : ''}" data-npc-id="${_esc(fan.id)}" onclick="event.stopPropagation();PixivNovel.toggleAuthorFollow('${idArg}')">${followed ? I18n.t('pixiv.detail_following_btn', 'フォロー中') : I18n.t('pixiv.detail_follow_btn', '+ 关注')}</button>
+        </div>`;
     },
 
     // ===== 追更中独立页 =====
@@ -1265,8 +1522,7 @@ ${count}人分繰り返してください。`;
 
     // ===== 「作品管理」row → subScreen 列用户手动投稿的作品（v2.76.2）=====
     openMyWorks() {
-        const data = AppState.data.pixivData;
-        const myNovels = (data.novels || []).filter(n => n.isUserCreated);
+        const myNovels = this._myNovels();
         const header = this._subScreenHeaderHtml('pixiv.profile_my_works', '作品管理', "PixivNovel._closeSubScreen('pixivMyWorksSubScreen')");
         const listHtml = myNovels.length === 0
             ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.empty_my_works', '还没有投稿作品，点个人首页「投稿作品」开始创作')}</div>`
@@ -1274,17 +1530,38 @@ ${count}人分繰り返してください。`;
         this._openSubScreen('pixivMyWorksSubScreen', header + listHtml);
     },
 
+    // ===== 用户页顶部「查看自己的个人页面」→ 个人页面子页 =====
+    // 只放有真数据的：头像、名字、关注数（点了开关注列表）、自己投稿的小说
+    openSelfProfilePage() {
+        const _esc = s => Utils.escapeHtml(s || '');
+        const { userName, userAvatarImage, userAvatarColor, userAvatarLetter } = this._selfProfile();
+        const avatarHtml = userAvatarImage
+            ? `<div class="pixiv-self-avatar"><img src="${_esc(userAvatarImage)}" alt=""></div>`
+            : `<div class="pixiv-self-avatar" style="background:${_esc(userAvatarColor)}">${_esc(userAvatarLetter)}</div>`;
+        const myNovels = this._myNovels();
+        const header = this._subScreenHeaderHtml('pixiv.self_page_title', '个人页面', "PixivNovel._closeSubScreen('pixivSelfProfileSubScreen')");
+        const heroHtml = `<div class="pixiv-self-hero">
+            ${avatarHtml}
+            <div class="pixiv-self-name">${_esc(userName)}</div>
+            <button type="button" class="pixiv-self-follow" onclick="PixivNovel.openFollowListPage()">${this._selfFollowCountHtml()}</button>
+        </div>`;
+        const worksHtml = `<div class="pixiv-self-section-title">${I18n.t('pixiv.sub_tab_novel', '小说')}</div>` + (myNovels.length === 0
+            ? `<div class="pixiv-sub-empty">${I18n.t('pixiv.self_empty_novels', '还没有投稿的作品')}</div>`
+            : `<div class="pixiv-sub-list">${myNovels.map(n => this._renderProfileNovelRow(n)).join('')}</div>`);
+        this._openSubScreen('pixivSelfProfileSubScreen', header + heroHtml + worksHtml);
+    },
+    _selfFollowCountHtml() {
+        return I18n.t('pixiv.self_follow_count', { n: `<strong>${this._followedAuthors().length}</strong>` });
+    },
+
     // ===== 占位 toast =====
     showProfilePlaceholder(type) {
         const map = {
-            bookmark: I18n.t('pixiv.placeholder_bookmark', '书签功能即将上线'),
-            follow: I18n.t('pixiv.placeholder_follow', '关注功能即将上线'),
             follower: I18n.t('pixiv.placeholder_follower', '粉丝功能即将上线'),
             p_friend: I18n.t('pixiv.placeholder_p_friend', '好P友功能即将上线'),
             block: I18n.t('pixiv.placeholder_block', '屏蔽设定即将上线'),
             help: I18n.t('pixiv.placeholder_help', '帮助与反馈即将上线'),
-            about: I18n.t('pixiv.placeholder_about', 'Perigee OS — Pixiv 仿真模块'),
-            illust_tab: I18n.t('pixiv.placeholder_illust_tab', '插画·漫画功能即将上线')
+            about: I18n.t('pixiv.placeholder_about', 'Perigee OS — Pixiv 仿真模块')
         };
         Utils.showToast(map[type] || I18n.t('pixiv.placeholder_generic', '功能即将上线'));
     },
@@ -1301,7 +1578,9 @@ ${count}人分繰り返してください。`;
             .map(t => `<span class="pixiv-sub-novel-tag">#${_esc(t.replace(/^#/, ''))}</span>`).join(' ');
         const hearts = novel.hearts || 0;
         const isFav = (AppState.data.pixivData.favorites || []).includes(novel.id);
-        return `<button class="pixiv-sub-novel-row" onclick="PixivNovel.openNovel('${novel.id}')">
+        // 外层是 div[role=button]（里面要放真正的收藏按钮，button 不能套 button）
+        const open = `PixivNovel.openNovel('${novel.id}')`;
+        return `<div class="pixiv-sub-novel-row" role="button" tabindex="0" onclick="${open}" onkeydown="if(event.target===this&amp;&amp;(event.key==='Enter'||event.key===' ')){event.preventDefault();${open}}">
             <div class="pixiv-sub-novel-cover" style="background:${coverColor}"></div>
             <div class="pixiv-sub-novel-main">
                 <div class="pixiv-sub-novel-title">${_esc(novel.title)}</div>
@@ -1312,10 +1591,21 @@ ${count}人分繰り返してください。`;
                 </div>
                 ${hearts > 0 ? `<div class="pixiv-sub-novel-hearts">♥ ${hearts}</div>` : ''}
             </div>
-            <span class="pixiv-sub-novel-favicon${isFav ? ' active' : ''}">
-                <svg viewBox="0 0 24 24" fill="${isFav ? '#e74c3c' : 'none'}" stroke="${isFav ? 'none' : 'currentColor'}" stroke-width="2" style="width:22px;height:22px;"><path d="M12 21s-7-4.5-9.5-9C.8 8 3 4 7 4c2 0 3.5 1.2 5 3 1.5-1.8 3-3 5-3 4 0 6.2 4 4.5 8-2.5 4.5-9.5 9-9.5 9z"/></svg>
-            </span>
-        </button>`;
+            <button type="button" class="pixiv-sub-novel-favicon${isFav ? ' active' : ''}" data-novel-id="${_esc(novel.id)}" aria-pressed="${isFav ? 'true' : 'false'}" aria-label="${I18n.t('pixiv.reader_bookmark', '收藏')}" onclick="event.stopPropagation();PixivNovel.toggleFavorite('${novel.id}')">${this._subRowHeartSvg(isFav)}</button>
+        </div>`;
+    },
+    _subRowHeartSvg(isFav) {
+        return `<svg viewBox="0 0 24 24" fill="${isFav ? '#e74c3c' : 'none'}" stroke="${isFav ? 'none' : 'currentColor'}" stroke-width="2" style="width:22px;height:22px;"><path d="M12 21s-7-4.5-9.5-9C.8 8 3 4 7 4c2 0 3.5 1.2 5 3 1.5-1.8 3-3 5-3 4 0 6.2 4 4.5 8-2.5 4.5-9.5 9-9.5 9z"/></svg>`;
+    },
+    // 子页（收藏/追更中/浏览记录/作品管理）里点心形后就地更新这一行，不重画列表、不把行移走
+    _syncSubRowFavorite(novelId) {
+        const isFav = (AppState.data.pixivData.favorites || []).includes(novelId);
+        document.querySelectorAll('#pixiv-novel .pixiv-sub-screen .pixiv-sub-novel-favicon').forEach(btn => {
+            if (btn.getAttribute('data-novel-id') !== novelId) return;
+            btn.classList.toggle('active', isFav);
+            btn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+            btn.innerHTML = this._subRowHeartSvg(isFav);
+        });
     },
 
     switchChapter(idx) {
@@ -1436,7 +1726,8 @@ ${count}人分繰り返してください。`;
                 nextActionHtml = `<button class="pixiv-end-next-pill" onclick="PixivNovel.switchChapter(${this.currentChapterIdx + 1})"><span class="pixiv-end-next-prefix">${I18n.t('pixiv.end_next_chapter_label', '下一话')}</span> <span class="pixiv-end-next-title">#${nextNum}　${nextTitle}</span></button>`;
             } else if (isLastChapter && !isCompleted) {
                 // 末章未完结 → 続きを生成 入口（替代原 chapterControls 中重复的「続きを生成」）
-                nextActionHtml = `<button class="pixiv-end-next-pill pixiv-end-next-generate" id="pixivNextChapterBtn" onclick="PixivNovel.showChapterModal('${novel.id}', 'next')">${I18n.t('pixiv.btn_generate_next', '✦ 続きを生成')}</button>`;
+                nextActionHtml = `<button class="pixiv-end-next-pill pixiv-end-next-generate" id="pixivNextChapterBtn" onclick="PixivNovel.showChapterModal('${novel.id}', 'next')">${I18n.t('pixiv.btn_generate_next', '✦ 続きを生成')}</button>`
+                    + (novel.isUserCreated ? `<button class="pixiv-end-next-pill pixiv-end-next-generate" onclick="PixivNovel.showAddChapterModal('${novel.id}')">${I18n.t('pixiv.add_ch_h3', '添加新章节')}</button>` : '');
             }
             chapterEndCard = `<div class="pixiv-end-card">
                 <div class="pixiv-end-series-label">${I18n.t('pixiv.end_series_label', '系列')}</div>
@@ -1472,12 +1763,12 @@ ${count}人分繰り返してください。`;
                 ? `<button class="pixiv-end-author-follow${isAuthorFollowed ? ' active' : ''}" onclick="PixivNovel.toggleAuthorFollow('${_esc(authorNpcId)}')">${isAuthorFollowed ? I18n.t('pixiv.detail_following_btn', 'フォロー中') : I18n.t('pixiv.detail_follow_btn', '加关注')}</button>`
                 : '';
             const endProfileLinkHtml = authorNpcId
-                ? `<button class="pixiv-end-profile-link" onclick="Twitter.openFanProfile('${_esc(authorNpcId)}')">${I18n.t('pixiv.end_view_profile', '查看个人资料')}</button>`
+                ? `<button class="pixiv-end-profile-link" onclick="PixivNovel.openAuthorProfile('${this._jsArg(authorNpcId)}')">${I18n.t('pixiv.end_view_profile', '查看个人资料')}</button>`
                 : '';
             siblingsCard = `<div class="pixiv-end-author-card">
                 <div class="pixiv-end-author-row">
                     ${endAuthorAvatarHtml}
-                    <span class="pixiv-end-author-name">${endAuthorName}</span>
+                    <span class="pixiv-end-author-name"${this._authorLinkAttr(authorNpcId)}>${endAuthorName}</span>
                     ${endFollowBtnHtml}
                 </div>
                 <div class="pixiv-end-sibling-grid">${siblingsThumbs}</div>
@@ -1520,8 +1811,8 @@ ${count}人分繰り返してください。`;
             : I18n.t('pixiv.next_ch_title_reroll', {n: targetNum});
         const descEl = document.getElementById('pixivNextChapterModalDesc');
         if (descEl) descEl.textContent = mode === 'next'
-            ? I18n.t('pixiv.next_ch_desc_next', '续章将自动参考：世界书 · 原作时间线 · 所有已有章节摘要')
-            : I18n.t('pixiv.next_ch_desc_reroll', '将用AI重新生成本章内容。前面各章摘要将作为上下文。');
+            ? I18n.t('pixiv.next_ch_desc_next', '续章将自动参考：世界书 · 原作时间线 · 最近 5 章全文和更早各章的摘要')
+            : I18n.t('pixiv.next_ch_desc_reroll', '将用 AI 重新生成本章内容。前面的章节和后一章的摘要会作为上下文；不填方向时沿用这一章原来的方向。');
         const hintEl = document.getElementById('pixivNextChapterHint');
         if (hintEl) hintEl.value = '';
         document.getElementById('pixivNextChapterModal').classList.add('active');
@@ -1544,6 +1835,21 @@ ${count}人分繰り返してください。`;
     confirmGenerateNextChapter() { this.confirmChapterAction(); },
 
     // ===== AI 生成连载下一章节 =====
+    // 写手预设接缝：有 PrivateWriter 时由它给出身份段和创作段；
+    // 没有时回落到全年龄段。返回 { head, block, apiOptions }，head 为空表示沿用各处原来的开头句。
+    _writerSeam(lang, author, flagTexts) {
+        if (typeof PrivateWriter !== 'undefined' && PrivateWriter.build) {
+            return PrivateWriter.build({ lang, venue: 'pixiv', author, adult: PrivateWriter.isAdult(flagTexts) });
+        }
+        return {
+            head: '',
+            block: lang === 'zh'
+                ? '内容保持全年龄向：感情戏写情感与氛围，不写露骨的性内容。'
+                : 'Keep all content age-appropriate (SFW): portray romance through emotional connection only, and fade to black before any explicit or sexual content.',
+            apiOptions: null
+        };
+    },
+
     async generateNextSerialChapter(novelId, userHint, rerollIdx) {
         const data = AppState.data.pixivData;
         const novel = (data.novels || []).find(n => n.id === novelId);
@@ -1563,9 +1869,10 @@ ${count}人分繰り返してください。`;
             const worldContext = this.getNovelContext();
             const langInstruction = this.getLanguageInstruction();
 
-            // 视角指令（复用已保存的设置）
-            const perspective = settings.perspective || 'third';
-            const focusChar = settings.focusChar || '';
+            // 视角指令：优先用这本书建书时记下的视角（v2.291.0）；老书没有记录时沿用全局设置
+            const hasOwnPerspective = !!novel.perspective;
+            const perspective = novel.perspective || settings.perspective || 'third';
+            const focusChar = hasOwnPerspective ? (novel.focusChar || '') : (settings.focusChar || '');
             let perspectiveInstruction = '';
             if (perspective === 'third') {
                 perspectiveInstruction = `⚠️ ABSOLUTE PERSPECTIVE RULE — THIRD PERSON ONLY:
@@ -1587,6 +1894,13 @@ Internal monologues MUST be enclosed in full-width parentheses （）.`;
             const chapterNum = isReroll ? rerollIdx + 1 : novel.chapters.length + 1;
             // 参考范围：取目标章节之前的所有章节摘要
             const contextChapters = isReroll ? novel.chapters.slice(0, rerollIdx) : novel.chapters;
+            // 重写时：这章原来的方向（没填新方向就沿用，建书时填的追加指示存在第 1 章上）+ 后一章（重写中间章要接得上）
+            const oldChapter = isReroll ? novel.chapters[rerollIdx] : null;
+            const effectiveHint = userHint || (oldChapter && oldChapter.userHint) || '';
+            const nextChapter = isReroll ? (novel.chapters[rerollIdx + 1] || null) : null;
+            const nextChapterBlock = nextChapter
+                ? `\n[The Chapter That Follows — already written, do NOT rewrite it]\n【Ch.${rerollIdx + 2}「${nextChapter.title || ''}」— 摘要 SYNOPSIS】\n${nextChapter.synopsis ? nextChapter.synopsis.trim() : this._chapterPlainText(nextChapter.content).replace(/\s+/g, ' ').slice(0, 400) + '…'}\n↑ Your rewritten Chapter ${chapterNum} must lead into this. Do NOT write its events yourself.\n`
+                : '';
 
             // ── 章节记忆：最近 5 章喂全文，更早的喂摘要（滑动窗口记忆策略）──
             // 只喂摘要时 AI 看不到上一章实际怎么收尾，新章开头容易与上一章结尾重复。
@@ -1618,56 +1932,62 @@ Internal monologues MUST be enclosed in full-width parentheses （）.`;
                 if (selectedStyle) novel.writingStyleId = selectedStyle.id;
             }
             const styleInstruction = selectedStyle ? `\n[Writing Style Requirements]\n${selectedStyle.rules}\n` : '';
-            const recentAnglesHint = this._getRecentAnglesPrompt();
+            // 续章不带「近期作品去重」：那份列表里就有这本书自己，会要求新章和前几章「明显不同」。
+            // 本书标签原先只靠那份列表带出来，改为在 [Chapter Requirements] 里单独给。
+            const bookTags = (novel.tags || []).slice(0, 8).join(', ');
 
-            const userHintBlock = userHint
-                ? `\n[⚠️ HIGHEST PRIORITY — Author's Direction for THIS Chapter ONLY]\n${userHint}\n↑ Follow this directive. Do NOT continue or assume the thematic direction of previous chapters — each chapter's author direction applies only to that chapter.\n`
-                : `\n[Chapter Thematic Independence]\nNo specific direction was given for this chapter. Do NOT assume that previous chapters' themes or directions should continue. Explore a fresh angle that naturally follows the plot.\n`;
+            const userHintBlock = effectiveHint
+                ? `\n[⚠️ HIGHEST PRIORITY — Author's Direction for THIS Chapter ONLY]\n${effectiveHint}\n↑ Follow this directive. Do NOT continue or assume the thematic direction of previous chapters — each chapter's author direction applies only to that chapter.\n`
+                : (isReroll
+                    ? `\n[Chapter Thematic Independence]\nNo specific direction was given for this rewrite. Do NOT assume that previous chapters' themes or directions should continue; write the chapter that best fits between the chapters around it.\n`
+                    : `\n[Chapter Thematic Independence]\nNo specific direction was given for this chapter. Do NOT assume that previous chapters' themes or directions should continue. Let the next development grow naturally out of where the plot stands.\n`);
 
             let positionNote;
             if (isReroll && chapterNum === 1) {
                 positionNote = `You are REWRITING Chapter 1 — the opening chapter. Establish the premise, introduce characters, and set the story in motion.`;
             } else if (isReroll) {
-                positionNote = `You are REWRITING Chapter ${chapterNum}. The chapters before it are already finalized (their full text is provided below). Make this chapter fit naturally after Chapter ${chapterNum - 1}, and do NOT duplicate how Chapter ${chapterNum - 1} ended.`;
+                positionNote = `You are REWRITING Chapter ${chapterNum}. The chapters before it are already finalized (they are provided below). Make this chapter fit naturally after Chapter ${chapterNum - 1}, and do NOT duplicate how Chapter ${chapterNum - 1} ended.`;
             } else if (chapterNum === 1) {
                 positionNote = `You are writing Chapter 1 — the opening chapter. Establish the premise, introduce characters, and set the story in motion.`;
             } else {
-                positionNote = `You are writing the NEW Chapter ${chapterNum}. The full text of the preceding chapters is provided below — Chapter ${chapterNum - 1} is where the story currently stands. Open Chapter ${chapterNum} with a FRESH beat that picks up AFTER that ending. Do NOT rewrite, recap, or restate how Chapter ${chapterNum - 1} concluded — the reader has just read it.`;
+                positionNote = `You are writing the NEW Chapter ${chapterNum}. The preceding chapters are provided below — Chapter ${chapterNum - 1} is where the story currently stands. Open Chapter ${chapterNum} with a FRESH beat that picks up AFTER that ending. Do NOT rewrite, recap, or restate how Chapter ${chapterNum - 1} concluded — the reader has just read it.`;
             }
 
-            const systemPrompt = `You are a top-tier fanfiction author working on a long-running serial novel.
+            const _w = this._writerSeam('en', novel.author, [novel.title, novel.tags, userHint]);
+            const systemPrompt = `${_w.head ? _w.head + ' You are working on your long-running serial novel.' : 'You are a top-tier fanfiction author working on a long-running serial novel.'}
 
 [SAFETY & LITERARY CONTEXT]
-This is fictional action/battle/romance ACG literature for a general audience. Dramatic tension and injuries are standard literary devices for character growth. Keep all content age-appropriate (SFW): portray romance through emotional connection only, and fade to black before any explicit or sexual content.
+This is fictional ACG fan literature. Dramatic tension and injuries are standard literary devices.
+${_w.block}
 
 CRITICAL CONTINUITY RULES (non-negotiable):
 1. **${isReroll ? 'Rewrite Fit' : 'Seamless Continuation'}**: ${positionNote}
 2. **No Fast-Forwarding**: Develop scenes at a natural pace. Do NOT jump ahead, resolve unearned tensions, or skip character development.
 3. **No Repetition**: Do NOT re-tread events, dialogue, or emotional beats already covered in the prior chapters below. In particular, do NOT restate or re-narrate the ending scene of the previous chapter.
 4. **Character Authenticity**: Strictly adhere to World Book character profiles. OOC behavior is absolutely forbidden.
-5. **Canon Respect**: Do NOT contradict any events in the official Story Timeline.
+5. **Canon Respect**: Do NOT contradict any events in the official Story Timeline, and do NOT invent events that would change the course of canon. Everyday moments, behind-the-scenes incidents and new developments between the characters within the setting are yours to create.
 6. **Chapter Independence**: The prior chapters below record *what happened* (facts), NOT thematic mandates. Each chapter's "author direction" note applies ONLY to that chapter. Do NOT assume a previous chapter's theme, tone, or premise should carry into subsequent chapters unless the plot itself demands it.
 
 [World Context — Canon Setting, Timeline & Characters]
 ${worldContext}
 ${styleInstruction}
 ${langInstruction}
-${recentAnglesHint}
 ${userHintBlock}
 ${novel.synopsis ? `[Original Synopsis — from Melonbooks doujinshi]\n${novel.synopsis}\n↑ Use this as the story's backbone/outline. Develop chapters that follow this premise.\n` : ''}
 [The Story So Far — Prior Chapters]
-(The most recent ${FULL_TEXT_WINDOW} chapters are provided as FULL TEXT — read their actual opening and ending so you can continue seamlessly without repeating them. Earlier chapters are provided as SYNOPSIS, a factual record of what happened.)
-${chapterSynopses || '（This is Chapter 1 — no prior chapters.）'}
-
+${chapterSynopses
+    ? `(Chapters marked FULL TEXT are given in full — read their actual opening and ending so you can continue seamlessly without repeating them. Chapters marked SYNOPSIS are a factual record of what happened.)\n${chapterSynopses}`
+    : '（This is Chapter 1 — no prior chapters.）'}
+${nextChapterBlock}
 [Perspective]
 ${perspectiveInstruction}
 
 [Chapter Requirements]
-- Serial: "${this.stripHtml(novel.title)}"${hasCP ? ` — ${cp}${cpNickname ? ` (${cpNickname})` : ''}` : ''}
+- Serial: "${this.stripHtml(novel.title)}"${hasCP ? ` — ${cp}${cpNickname ? ` (${cpNickname})` : ''}` : ''}${bookTags ? `\n- Tags of this serial: ${bookTags}` : ''}
 - Writing Chapter ${chapterNum}${isReroll ? ' (rewrite)' : ''}.
 - Pace: neither rushed nor stalling — one coherent scene or short scene-pair.
 - Target length: 1500–3000 words.
-- ${isReroll ? 'End in a way that logically bridges to subsequent chapters.' : 'Pause the chapter at its highest tension point — let the current situation resonate. Do NOT invent new events beyond what has been established.'}
+- ${nextChapter ? `End in a way that leads into Chapter ${chapterNum + 1} as summarized above.` : 'Pause the chapter at its highest tension point and let the current situation resonate.'}
 
 Output ONLY in this format (no JSON, no preamble):
 <CHAPTER>Chapter ${chapterNum} title (pure text ONLY)</CHAPTER>
@@ -1683,7 +2003,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
             Utils.showToast(isReroll ? I18n.t('t.pixiv_rewriting_chapter', {n: chapterNum}) : I18n.t('t.pixiv_generating_chapter', {n: chapterNum}));
             const messages = [{ role: 'user', content: `${isReroll ? 'Rewrite' : 'Write'} Chapter ${chapterNum} of the serial novel.` }];
             const _overrideCfg = settings?.apiOverride;
-            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null);
+            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null, _w.apiOptions);
 
             // 预清理：剥掉 LLM 偶尔多包的 markdown 代码围栏（与 generateNovel 同款）
             const resp = response.replace(/```[a-zA-Z]*/g, '');
@@ -1715,7 +2035,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
                 return;
             }
 
-            const wordCount = content.replace(/<[^>]*>/g, '').length;
+            const wordCount = this._countWords(content);
             // 兜底：极端情况下（导入未迁移旧包后 _v 已对齐）老连载缺 heatBase
             if (typeof novel.heatBase !== 'number') this._initNovelPopularity(novel, AppState.data.twitterData);
             const newChapterData = {
@@ -1724,7 +2044,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
                 title: chapterTitle,
                 content,
                 synopsis: synopsis || '',
-                userHint: userHint || '',
+                userHint: effectiveHint,   // 重写没填新方向时保留原方向，下次重写还能用
                 wordCount,
                 hearts: this._rollChapterHearts(novel.heatBase),
                 createdAt: Date.now()
@@ -1747,7 +2067,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
             this._recalcNovelHearts(novel);
 
             novel.updatedAt = Date.now();
-            this._recordNovelAngle({ title: chapterTitle, tags: novel.tags || [] });
+            // 章节不再记进「近期作品」列表：那份列表只有 6 条，是给新作品之间去重用的，连载每章都记会被同一本书占满
             Utils.saveData();
             if (stillOnThisNovel) this.renderReader();
             Utils.showToast(isReroll ? I18n.t('t.pixiv_rewrite_done', {n: chapterNum}) : I18n.t('t.pixiv_chapter_done', {n: chapterNum}));
@@ -1808,6 +2128,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
             this.renderReader();
         } else {
             this.renderNovelList();
+            this._syncSubRowFavorite(novelId);
         }
     },
 
@@ -1891,14 +2212,14 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         const tags = tagsInput ? tagsInput.split(/[,，]/).map(t => t.trim()).filter(Boolean) : [];
 
         // 计算字数
-        const wordCount = content.replace(/<[^>]*>/g, '').length;
+        const wordCount = this._countWords(content);
 
         // 创建小说对象
         const novel = {
             id: Utils.generateId(),
             title: title,
             author: author || '匿名',
-            tags: tags,
+            tags: this._filterYumeTags(tags),
             coverGradient: this.generateCoverGradient(),
             chapters: [{
                 id: Utils.generateId(),
@@ -1973,7 +2294,9 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         // 更新小说信息
         novel.title = title;
         novel.author = author || '匿名';
-        novel.tags = tagsInput ? tagsInput.split(/[,，]/).map(t => t.trim()).filter(Boolean) : [];
+        novel.tags = this._filterYumeTags(tagsInput ? tagsInput.split(/[,，]/).map(t => t.trim()).filter(Boolean) : []);
+        // 短篇：唯一一章的标题跟着小说标题走（阅读器/列表/导出只认小说标题）
+        if (!novel.isSerial && (novel.chapters || []).length === 1) novel.chapters[0].title = title;
         novel.updatedAt = Date.now();
 
         Utils.saveData();
@@ -2008,7 +2331,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         const modal = document.getElementById('pixivEditChapterModal');
 
         // 填充表单
-        document.getElementById('pixivEditChapterTitle').value = chapter.title || '';
+        document.getElementById('pixivEditChapterTitle').value = (novel.isSerial ? chapter.title : novel.title) || '';   // 短篇显示小说标题（保存时两者同步，避免旧存档里的「第1章」盖掉小说标题）
         document.getElementById('pixivEditChapterContent').value = chapter.content || '';
 
         // 保存编辑信息
@@ -2037,9 +2360,17 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         }
 
         // 更新章节信息
-        chapter.title = title || `第${chapter.chapterNum} 章`;
+        if (novel.isSerial) {
+            chapter.title = title || `第${chapter.chapterNum || this.editingChapterIdx + 1}章`;
+        } else {
+            // 短篇：这里是唯一的编辑入口，标题同步到小说标题（留空则沿用原小说标题）
+            chapter.title = title || novel.title;
+            novel.title = chapter.title;
+        }
+        // 正文改了 → 旧梗概作废，续写回落到「正文开头」
+        if (content !== (chapter.content || '').trim() && chapter.synopsis) chapter.synopsis = '';
         chapter.content = content;
-        chapter.wordCount = content.replace(/<[^>]*>/g, '').length;
+        chapter.wordCount = this._countWords(content);
 
         novel.updatedAt = Date.now();
 
@@ -2070,7 +2401,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
 
         // 清空表单
         const nextChapterNum = novel.chapters.length + 1;
-        document.getElementById('pixivAddChapterTitle').value = `第${nextChapterNum} 章`;
+        document.getElementById('pixivAddChapterTitle').value = `第${nextChapterNum}章`;
         document.getElementById('pixivAddChapterContent').value = '';
 
         this.addingChapterNovelId = novel.id;
@@ -2094,14 +2425,14 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         }
 
         const chapterNum = novel.chapters.length + 1;
-        const wordCount = content.replace(/<[^>]*>/g, '').length;
+        const wordCount = this._countWords(content);
         if (typeof novel.heatBase !== 'number') this._initNovelPopularity(novel, AppState.data.twitterData);
 
         // 添加新章节
         novel.chapters.push({
             id: Utils.generateId(),
             chapterNum: chapterNum,
-            title: title || `第${chapterNum} 章`,
+            title: title || `第${chapterNum}章`,
             content: content,
             wordCount: wordCount,
             hearts: this._rollChapterHearts(novel.heatBase),
@@ -2174,9 +2505,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
 
         if (enabledStyles.length === 0) {
             // 如果没有启用的预设，使用旧的novelRules
-            if (settings.novelRules) {
-                return { rules: settings.novelRules };
-            }
+            // novelRules 已由 getNovelContext() 的【写作风格规则】段带进提示词，这里不再重复返回
             return null;
         }
 
@@ -2194,8 +2523,40 @@ Full chapter text. Do NOT repeat the title. Start immediately.
         const hasCP = cpInfo.hasCP;
         const forumData = AppState.data.forumData || {};
         let context = '';
+        // 世界书条目的插入位置（v2.291.0，与 WorldContext.get() 同一约定）：
+        // first → 整块最前；缺省 → 原位置（时间线之后）；last → 整块最末（写作规则之后）。没设过位置时输出不变。
+        let wbLast = '';
 
         if (settings.forumLinked) {
+            // 3. 世界书整合 (论坛绑定的 + Pixiv额外绑定的) —— 先按位置分三份，再各自放到对应的地方
+            const allBooks = AppState.data.worldBooks || [];
+            const bookIds = new Set();
+            // 添加放送局绑定的世界书（多选）
+            Utils.getActiveWorldBookIds().forEach(id => bookIds.add(id));
+            // 添加Pixiv设置中额外的世界书
+            if (settings.additionalWorldBookIds) {
+                settings.additionalWorldBookIds.forEach(id => bookIds.add(id));
+            }
+            const wbPos = e => (e.position === 'first' || e.position === 'last') ? e.position : 'default';
+            const wbBlock = (pos) => {
+                let body = '';
+                bookIds.forEach(id => {
+                    const book = allBooks.find(b => b.id === id);
+                    if (!book || !book.entries) return;
+                    const enabled = book.entries.filter(e => e.enabled !== false);
+                    const mine = enabled.filter(e => wbPos(e) === pos);
+                    if (!mine.length && !(pos === 'default' && mine.length === enabled.length)) return;
+                    body += `--- Book: ${book.name} ---\n`;
+                    mine.forEach(e => { body += `[${e.title}]: ${e.content}\n`; });
+                    body += '\n';
+                });
+                // 默认位置：只要绑了世界书就照旧输出抬头；挪位置的两份没有内容就整段不出
+                if (pos === 'default') return bookIds.size > 0 ? `【世界书/设定集 World Books】\n(以下是原作的详细设定资料)\n${body}` : '';
+                return body ? `【世界书/设定集 World Books】\n(以下是原作的详细设定资料)\n${body}` : '';
+            };
+            context += wbBlock('first');
+            wbLast = wbBlock('last');
+
             // 1. 基础世界观 (来自论坛设置)
             if (AppState.data.broadcast.worldSetting) {
                 context += `【原作世界观 World Setting】\n${AppState.data.broadcast.worldSetting}\n\n`;
@@ -2211,33 +2572,8 @@ Full chapter text. Do NOT repeat the title. Start immediately.
                 });
             }
 
-            // 3. 世界书整合 (论坛绑定的 + Pixiv额外绑定的)
-            let worldBooksContent = '';
-            const allBooks = AppState.data.worldBooks || [];
-            const bookIds = new Set();
-
-            // 添加放送局绑定的世界书（多选）
-            Utils.getActiveWorldBookIds().forEach(id => bookIds.add(id));
-
-            // 添加Pixiv设置中额外的世界书
-            if (settings.additionalWorldBookIds) {
-                settings.additionalWorldBookIds.forEach(id => bookIds.add(id));
-            }
-
-            if (bookIds.size > 0) {
-                worldBooksContent += `【世界书/设定集 World Books】\n(以下是原作的详细设定资料)\n`;
-                bookIds.forEach(id => {
-                    const book = allBooks.find(b => b.id === id);
-                    if (book && book.entries) {
-                        worldBooksContent += `--- Book: ${book.name} ---\n`;
-                        book.entries.filter(e => e.enabled !== false).forEach(e => {
-                            worldBooksContent += `[${e.title}]: ${e.content}\n`;
-                        });
-                        worldBooksContent += '\n';
-                    }
-                });
-            }
-            context += worldBooksContent;
+            // 默认位置的世界书条目（时间线之后）
+            context += wbBlock('default');
 
         } else {
             // 未联动论坛，仅使用自定义设定
@@ -2257,7 +2593,7 @@ Full chapter text. Do NOT repeat the title. Start immediately.
             context += `【写作风格规则】\n${settings.novelRules}\n\n`;
         }
 
-        return context;
+        return context + wbLast;
     },
 
     // ===== 语言提示 =====
@@ -2374,19 +2710,23 @@ Internal monologues and psychological descriptions MUST be enclosed in full-widt
             const recentAnglesHint = this._getRecentAnglesPrompt();
 
             // 获取随机创意角度
-            const creativeAngles = this._getRandomCreativeAngles();
-            const angleInstruction = `\n[MANDATORY Creative Angles]\nTo ensure high variety and avoid repetitive tropes, you MUST pick ONE of the following specific angles and heavily skew the entire narrative tone, pacing, and focus toward it:\n- ${creativeAngles[0]}\n- ${creativeAngles[1]}\nThis is a strict requirement, do not ignore it.\n`;
+            const creativeAngles = this._getRandomCreativeAngles({ third: perspective === 'third', focus: !!focusChar });
+            // 用户自己给了方向（追加指示 / 标签 / 焦点角色）时不再塞随机角度；什么都没填时给两个作参考，不强制
+            const angleInstruction = (extraPrompt || tagsInput || focusChar)
+                ? ''
+                : `\n[Optional Creative Angles]\nIf you want a starting point, you may take ONE of the following angles as inspiration. They are suggestions only — the perspective rule and the writing style take priority over them:\n- ${creativeAngles[0]}\n- ${creativeAngles[1]}\n`;
 
-            const systemPrompt = `You are a top-tier, veteran fanfiction author. You are intimately familiar with the [World Setting], [Story Timeline], and [World Book Entries] provided below.
+            const _w = this._writerSeam('en', '', [title, tagsInput, extraPrompt]);
+            const systemPrompt = `${_w.head || 'You are a top-tier, veteran fanfiction author.'} You are intimately familiar with the setting materials provided below.
 
 [SAFETY & LITERARY CONTEXT]
-The narrative you are expanding belongs to a fictional action/battle anime universe. Characters may face intense tactical battles, injuries, and overwhelming odds as standard genre tropes. You are writing FICTIONAL LITERATURE. Depictions of hardship, injury, and dramatic tension are essential to character growth arcs and are completely safe to describe in thrilling detail. Do not hold back on generating dramatic, intense stakes.
-If the prompt involves romance between adult characters, treat it as a profound character study focused on emotional connection and subtle psychological dynamics. Keep all content age-appropriate (SFW): portray affection through emotion and atmosphere, and fade to black before any explicit or sexual content.
+You are writing FICTIONAL LITERATURE set in the universe described below. Depending on the work, characters may face conflict, injuries, and overwhelming odds. Depictions of hardship, injury, and dramatic tension are essential to character growth arcs and are completely safe to describe in thrilling detail. Do not hold back on generating dramatic, intense stakes.
+${_w.block}
 
-Your writing style is highly versatile, evocative, and adaptable to various themes (from heartwarming fluff to deep angst or comedy) depending on the user's prompt. You are a master at capturing subtle psychological shifts and nuanced character dynamics. Out of Character (OOC) behavior is absolutely forbidden.
+Your writing style is highly versatile, evocative, and adaptable to various themes (from heartwarming fluff to deep angst or comedy) depending on the user's prompt. When [Writing Style Requirements] are given below, they decide the tone and how much weight goes to psychology, dialogue and description. Out of Character (OOC) behavior is absolutely forbidden.
 
 CRITICAL PRINCIPLES:
-1. **Canonical Expansion, NOT Mere Novelization**: The provided "Official Story Timeline" represents the absolute canonical events that have already happened. Your story MUST seamlessly fit into or follow this timeline. You must NOT contradict established canon (unless explicitly asked to write an AU). CRITICALLY, do not merely repeat or summarize the canonical events. Instead, EXPAND upon them. For example, if the canon says "A and B exchanged names", write about what happens AFTERwards, how A reminisces about it, or the untold behind-the-scenes interactions. Be creative and tell a *new* story.
+1. **Canonical Expansion, NOT Mere Novelization**: The "Official Story Timeline" (when provided) represents the absolute canonical events that have already happened. Your story MUST seamlessly fit into or follow this timeline. You must NOT contradict established canon (unless explicitly asked to write an AU). CRITICALLY, do not merely repeat or summarize the canonical events. Instead, EXPAND upon them. For example, if the canon says "A and B exchanged names", write about what happens AFTERwards, how A reminisces about it, or the untold behind-the-scenes interactions. Be creative and tell a *new* story.
 2. **Character Authenticity**: Strictly adhere to the provided "World Books". Characters must act, speak, and think in ways that perfectly align with their established personas, speech patterns, and relationships.
 
 [Story Context]
@@ -2403,16 +2743,13 @@ ${perspectiveInstruction}
 [Creative Direction]
 - This is a ${hasCP ? `fanfiction featuring the pairing: ${cp}${cpNickname ? ` (also known as ${cpNickname})` : ''}` : 'fanfiction story'}.
 - All characters and relationships in the provided context are canon.
-- Detail-oriented psychological depiction and engaging dialogue are highly encouraged.
-- **Angle diversity is required**: If recent works are listed above, choose a clearly different angle, perspective, or scenario.
-- ${title ? `Title focus: "${title}"` : 'DO NOT use generic titles like "Fanfiction" or "Chapter 1". Invent a highly specific, poetic title. VARY the title FORMAT — rotate between these formats and pick the one LEAST similar to the recent works listed above: (1) Ultra-short evocative「溶ける春」「君の声」「夜半の鐘」, (2) Scene-descriptive「深夜の台所で」「雨の帰り道」「春を待つ窓辺」, (3) Character-POV「○○の知らない△△」「彼女が笑う理由」, (4) Poetic-philosophical「三度死んで、また会おう」「散る前に花となれ」「忘れた頃に降る雪」, (5) Inner-voice「伝わらない想いの果てに」「言えなかった夜の続き」. Choose the format most different from recent works.'}
-- ${tagsInput ? `Theme/Tags to incorporate: ${tagsInput}` : ''}
-- ${targetLengthLine}
-- Format: ${type === 'serial' ? 'Chapter 1 of a serial. Pause at the highest tension point — do NOT invent new events beyond established canon. Let the moment resonate.' : 'A standalone one-shot with a complete, satisfying ending.'}
+- ${title ? `Title focus: "${title}"` : 'Invent a specific title that could only belong to this story — never a generic label such as the genre name or a chapter number. Vary the form of the title from story to story: its length, and whether it names a scene, a person, an image or a feeling.'}
+${tagsInput ? `- Theme/Tags to incorporate: ${tagsInput}\n` : ''}- ${targetLengthLine}
+- Format: ${type === 'serial' ? 'Chapter 1 of a serial. Pause at the highest tension point and let the moment resonate. Do NOT contradict established canon or invent events that would change its course; everyday moments and behind-the-scenes incidents within the setting are yours to create.' : 'A standalone one-shot with a complete, satisfying ending.'}
 ${extraPrompt ? `- Additional Instructions: ${extraPrompt}` : ''}
 
 [Strict Tagging Rules]
-- Never generate tags related to Yume (e.g., dream novel, OC, self-insert) unless the user specifically asked for it in the extra prompt. The characters mentioned are strictly canon.
+- Never generate tags related to Yume (e.g., dream novel, OC, self-insert). The characters mentioned are strictly canon.
 
 Output your response ONLY in the following structured format. Do NOT use JSON. Use these exact tags to delimit your content:
 <TITLE>Story Title (in the target language, pure text ONLY, NO translation tags)</TITLE>
@@ -2429,7 +2766,7 @@ Make sure to include line breaks and dialogue as normal.
 
             const messages = [{ role: 'user', content: `Please write a ${type === 'serial' ? 'serial chapter' : 'one-shot'} fanfiction based on the provided guidelines.` }];
             const _overrideCfg = AppState.data.pixivData?.settings?.apiOverride;
-            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null);
+            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null, _w.apiOptions);
 
             // 解析结构化文本
             let result = {};
@@ -2478,16 +2815,10 @@ Make sure to include line breaks and dialogue as normal.
             }
 
             const content = result.content;
-            const wordCount = content.replace(/<[^>]*>/g, '').length;
+            const wordCount = this._countWords(content);
 
-            // 过滤梦小说相关tag
-            const dreamNovelKeywords = ['梦', '夢', '梦小说', '夢主', '梦向', '原创角色', 'OC', '自创', '梦女主', '女主'];
-            let filteredTags = (result.tags || []).filter(tag => {
-                const tagLower = tag.toLowerCase();
-                return !dreamNovelKeywords.some(keyword =>
-                    tag.includes(keyword) || tagLower.includes(keyword.toLowerCase())
-                );
-            });
+            // 过滤梦小说相关tag（一律过滤：用户设置的 CP 就是官配，这类标签不该出现）
+            let filteredTags = this._filterYumeTags(result.tags);
 
             // 如果没有tags或被过滤光了，使用用户输入的tags
             if (filteredTags.length === 0 && tagsInput) {
@@ -2510,6 +2841,8 @@ Make sure to include line breaks and dialogue as normal.
                 tags: filteredTags,
                 coverGradient: this.generateCoverGradient(),
                 writingStyleId: selectedStyle ? selectedStyle.id : null, // 保存文风ID
+                perspective: perspective,   // v2.291.0 视角记在书上，续章按这本书的来，不被之后的手动生成改掉
+                focusChar: focusChar,
                 chapters: [{
                     id: Utils.generateId(),
                     chapterNum: 1,
@@ -2650,7 +2983,7 @@ Make sure to include line breaks and dialogue as normal.
                 : '';
 
             const recentAnglesHint = this._getRecentAnglesPrompt();
-            const autoCreativeAngles = this._getRandomCreativeAngles();
+            const autoCreativeAngles = this._getRandomCreativeAngles({ third: (settings.perspective || 'third') === 'third', focus: !!settings.focusChar });
             const autoAngleInstruction = `\n【本次强制的创意角度（必须从中选一个，并让全文严重偏向该角度）】\n- ${autoCreativeAngles[0]}\n- ${autoCreativeAngles[1]}\n请绝对遵守此要求，拒绝平庸套路和流水账的描写。\n`;
 
             // 视角指令（读取上次手动生成时保存的设置，默认第三人称）
@@ -2668,15 +3001,18 @@ Make sure to include line breaks and dialogue as normal.
                 autoPerspectiveInstruction = `\n【视角要求】请使用第二人称视角，以"你"为主角写作。\n`;
             }
 
-            const systemPrompt = `你是一位优秀的Pixiv同人小说作者。
-你的任务是基于提供的【原作世界观】、【原作剧情时间线】和【世界书设定】，创作一篇高质量的同人小说。
+            const _w = this._writerSeam('zh', '', []);
+            const systemPrompt = `${_w.head || '你是一位优秀的Pixiv同人小说作者。'}
+你的任务是基于下面提供的设定资料，创作一篇高质量的同人小说。
 
 【内容安全指引 - 虚构文学与剧情张力】
-你的创作属于虚构的战斗/冒险/剧情类ACG题材。在正常的文学创作中，角色在战斗中遭遇重创、流血、陷入绝境或面临危机，是塑造角色精神成长（Character Arc）和剧情张力（Dramatic Tension）的必要艺术手法。
+你的创作属于虚构的ACG同人文学。在正常的文学创作中，角色遭遇冲突、受伤、陷入绝境或面临危机，是塑造角色精神成长（Character Arc）和剧情张力（Dramatic Tension）的必要艺术手法。
+${_w.block}
 
 重要原则：
-1. **尊重原作事实**：提供的"原作剧情时间线"是绝对发生的正史。
-2. **角色还原**：请参考"世界书"中的角色设定，保持人物性格（OOC禁止），还原人物说话方式。
+1. **尊重原作事实**：设定资料里的"原作剧情时间线"（如有提供）是绝对发生的正史，不得与之矛盾，也不得捏造会改变原作走向的事件。
+2. **角色还原**：请参考设定资料中的角色设定，保持人物性格（OOC禁止），还原人物说话方式。
+3. **不复述正片**：不要把已经发生的剧情重新讲一遍，写正片镜头之外的故事。
 
 ${worldContext}
 ${styleInstruction}
@@ -2687,20 +3023,19 @@ ${npcInstruction}
 ${autoPerspectiveInstruction}
 创作方向：
 - 这是一篇${hasCP ? `以${cp}${cpNickname ? `（${cpNickname}）` : ''}为CP的同人` : '同人'}短篇小说
-- 请围绕最新剧情进展创作一个原创番外或日常场景，**角度必须与近期作品明显不同**
+- 请围绕最新剧情进展创作一个原创番外或日常场景
 - 保持角色性格一致，情节有新意
 
 具体要求：
-- 标题形式必须多样化，与近期作品列表中的标题形式明显不同。在以下格式中选择近期最少出现的一种：①极短意象型「溶ける春」「君の声」②情景描写型「深夜の台所で」「雨の帰り道」③角色视点型「○○の知らない△△」④诗性反転型「三度死んで、また会おう」⑤心理内省型「伝わらない想いの果てに」。绝对禁止”同人小说””第一话””日常”等敷衍通用标题。
+- 标题要具体到只属于这一篇，不要用作品类型或章节序号这类通用标题；标题的形式（长短，写场景、人物、意象还是心情）每篇都换一换。
 - 写出1500-2500字短篇小说，完整结局
-- 细腻心理描写和对话
 
 绝对禁止的tags：
 - 不要生成任何包含「梦」「夢」「梦小说」「夢主」「梦向」的标签
 - 不要生成「原创角色」「OC」「自创」等标签
 
 请严格使用以下标签格式输出小说，不要使用JSON：
-<TITLE>标题 (纯日文格式文本，绝对不要包含翻译标签)</TITLE>
+<TITLE>标题 (纯${this._titleLangLabel()}文本，绝对不要包含翻译标签)</TITLE>
 <TAGS>作品, CP, 角色, 主题 (纯文本，不要包含翻译标签)</TAGS>
 <AUTHOR>日式网名</AUTHOR>
 <CONTENT>
@@ -2710,7 +3045,7 @@ ${autoPerspectiveInstruction}
 
             const messages = [{ role: 'user', content: '请根据以上设定创作一篇短篇同人小说。' }];
             const _overrideCfg = AppState.data.pixivData?.settings?.apiOverride;
-            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null);
+            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null, _w.apiOptions);
 
             let result = {};
             try {
@@ -2756,12 +3091,9 @@ ${autoPerspectiveInstruction}
             }
 
             const content = result.content;
-            const wordCount = content.replace(/<[^>]*>/g, '').length;
+            const wordCount = this._countWords(content);
 
-            const dreamNovelKeywords = ['梦', '夢', '梦小说', '夢主', '梦向', '原创角色', 'OC', '自创', '梦女主', '女主'];
-            let filteredTags = (result.tags || []).filter(tag =>
-                !dreamNovelKeywords.some(kw => tag.includes(kw))
-            );
+            let filteredTags = this._filterYumeTags(result.tags);
             if (hasCP && !filteredTags.some(t => t.includes(cp))) filteredTags.unshift(cp);
             if (cpNickname && !filteredTags.some(t => t.includes(cpNickname))) filteredTags.splice(1, 0, cpNickname);
 
@@ -2861,15 +3193,18 @@ ${autoPerspectiveInstruction}
             const seedHandle = handle || '';
             const tweetSeedInstruction = `\n【このツイートで予告された作品を実際に書き起こす — 最優先】\n同人作家「${seedAuthorName}」（${seedHandle}）は X(Twitter) でこうツイートした：\n「${String(tweet.content).trim()}」\nこのツイートで言及・予告されている作品（CP・シチュエーション・ネタ・キャラの関係性）を、忠実に実際の小説本文として書き起こすこと。ツイートのネタと矛盾しないこと。ツイートに書かれた具体的な要素（例：特定のシーン、設定、キャラの状態）は必ず本文に反映すること。ツイート内の #ハッシュタグ や @メンション はノイズとして無視せず、作者の意図として汲み取ること。\n`;
 
-            const systemPrompt = `你是一位优秀的Pixiv同人小说作者。
-你的任务是基于提供的【原作世界观】、【原作剧情时间线】和【世界书设定】，并且严格依照下面这条推特预告的内容，创作一篇高质量的同人小说。
+            const _w = this._writerSeam('zh', seedAuthorName, [tweet.content]);
+            const systemPrompt = `${_w.head || '你是一位优秀的Pixiv同人小说作者。'}
+你的任务是基于下面提供的设定资料，并且严格依照下面这条推特预告的内容，创作一篇高质量的同人小说。
 
 【内容安全指引 - 虚构文学与剧情张力】
-你的创作属于虚构的战斗/冒险/剧情类ACG题材。在正常的文学创作中，角色在战斗中遭遇重创、流血、陷入绝境或面临危机，是塑造角色精神成长（Character Arc）和剧情张力（Dramatic Tension）的必要艺术手法。
+你的创作属于虚构的ACG同人文学。在正常的文学创作中，角色遭遇冲突、受伤、陷入绝境或面临危机，是塑造角色精神成长（Character Arc）和剧情张力（Dramatic Tension）的必要艺术手法。
+${_w.block}
 
 重要原则：
-1. **尊重原作事实**：提供的"原作剧情时间线"是绝对发生的正史。
-2. **角色还原**：请参考"世界书"中的角色设定，保持人物性格（OOC禁止），还原人物说话方式。
+1. **尊重原作事实**：设定资料里的"原作剧情时间线"（如有提供）是绝对发生的正史，不得与之矛盾，也不得捏造会改变原作走向的事件。
+2. **角色还原**：请参考设定资料中的角色设定，保持人物性格（OOC禁止），还原人物说话方式。
+3. **不复述正片**：不要把已经发生的剧情重新讲一遍，写正片镜头之外的故事。
 ${tweetSeedInstruction}
 ${worldContext}
 ${styleInstruction}
@@ -2882,16 +3217,15 @@ ${autoPerspectiveInstruction}
 - 保持角色性格一致，情节贴合推文预告
 
 具体要求：
-- 标题形式必须多样化。在以下格式中选择最贴合推文预告的一种：①极短意象型「溶ける春」「君の声」②情景描写型「深夜の台所で」「雨の帰り道」③角色视点型「○○の知らない△△」④诗性反転型「三度死んで、また会おう」⑤心理内省型「伝わらない想いの果てに」。绝对禁止”同人小说””第一话””日常”等敷衍通用标题。
+- 标题要具体到只属于这一篇、贴合推文预告的内容，不要用作品类型或章节序号这类通用标题。
 - 写出1500-2500字短篇小说，完整结局
-- 细腻心理描写和对话
 
 绝对禁止的tags：
 - 不要生成任何包含「梦」「夢」「梦小说」「夢主」「梦向」的标签
 - 不要生成「原创角色」「OC」「自创」等标签
 
 请严格使用以下标签格式输出小说，不要使用JSON：
-<TITLE>标题 (纯日文格式文本，绝对不要包含翻译标签)</TITLE>
+<TITLE>标题 (纯${this._titleLangLabel()}文本，绝对不要包含翻译标签)</TITLE>
 <TAGS>作品, CP, 角色, 主题 (纯文本，不要包含翻译标签)</TAGS>
 <AUTHOR>日式网名</AUTHOR>
 <CONTENT>
@@ -2901,7 +3235,7 @@ ${autoPerspectiveInstruction}
 
             const messages = [{ role: 'user', content: '请根据以上设定和推特预告，把这条推预告的作品写成完整短篇。' }];
             const _overrideCfg = AppState.data.pixivData?.settings?.apiOverride;
-            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null);
+            const response = await Utils.callChatAPI(messages, systemPrompt, _overrideCfg?.enabled ? _overrideCfg : null, _w.apiOptions);
 
             let result = {};
             // 预清理：剥掉 LLM 偶尔多包的 markdown 代码围栏（与 generateNovel 同款）
@@ -2939,12 +3273,9 @@ ${autoPerspectiveInstruction}
             }
 
             const content = result.content;
-            const wordCount = content.replace(/<[^>]*>/g, '').length;
+            const wordCount = this._countWords(content);
 
-            const dreamNovelKeywords = ['梦', '夢', '梦小说', '夢主', '梦向', '原创角色', 'OC', '自创', '梦女主', '女主'];
-            let filteredTags = (result.tags || []).filter(tag =>
-                !dreamNovelKeywords.some(kw => tag.includes(kw))
-            );
+            let filteredTags = this._filterYumeTags(result.tags);
             if (hasCP && !filteredTags.some(t => t.includes(cp))) filteredTags.unshift(cp);
             if (cpNickname && !filteredTags.some(t => t.includes(cpNickname))) filteredTags.splice(1, 0, cpNickname);
 
@@ -3232,8 +3563,11 @@ ${autoPerspectiveInstruction}
     },
 
     // ===== 随机创意角度生成器 =====
-    _getRandomCreativeAngles() {
-        const angles = [
+    // opts.third：第三人称叙事 → 不抽书信/日记体（那是第一人称文体）
+    // opts.focus：指定了焦点角色 → 不抽外人视角、敌方评价（镜头要离开焦点角色）
+    _getRandomCreativeAngles(opts) {
+        const o = opts || {};
+        let angles = [
             "Slice of Life / Fluff: A cozy, everyday interaction focusing on a small, heartwarming detail or mild friction between them.",
             "Outsider's POV: The story is told through the eyes of a friend, subordinate, or enemy, observing how the main character has changed because of their partner.",
             "Memory/Prequel vibes: Reminiscing about their individual loneliness before they met, or the subtle signs of their destined intersection.",
@@ -3244,6 +3578,8 @@ ${autoPerspectiveInstruction}
             "Role Reversal/Vulnerability: The traditionally stronger or dominant partner suddenly showing a moment of extreme vulnerability, exhaustion, or dependency.",
             "Epistolary format: The story presented through diary entries, mission reports, or unsent letters."
         ];
+        if (o.third) angles = angles.filter(a => !a.startsWith('Epistolary'));
+        if (o.focus) angles = angles.filter(a => !a.startsWith("Outsider's POV") && !a.startsWith("Enemy's Evaluation"));
         // 随机打乱数组
         for (let i = angles.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
@@ -3578,6 +3914,31 @@ ${autoPerspectiveInstruction}
         return (str || '').replace(/<[^>]*>/g, '');
     },
 
+    // 生成作品的字数：只算正文，不算中文译文折叠块和标签（v2.291.0）
+    _countWords(content) {
+        return (content || '').replace(/<details[^>]*>[\s\S]*?<\/details>/gi, '').replace(/<[^>]*>/g, '').length;
+    },
+
+    // 梦向 / 原创角色标签过滤（v2.291.0 收窄）：旧版是「标签里含 梦/夢/OC 就删」，
+    // 「悪夢」「夢の跡」这类普通标签和含 oc 的英文单词也会被误删。现在只删整个标签就是这些词、或含明确梦向用语的。
+    _filterYumeTags(tags) {
+        const exact = ['梦', '夢', '女主', '梦女主'];
+        const partial = ['梦小说', '夢小説', '夢小说', '梦主', '夢主', '梦女', '夢女', '梦向', '夢向', '夢創作', '梦创作', '夢絵', 'ドリーム小説', '自己投影', 'self-insert',
+            '原创角色', '原創角色', '自创', 'オリキャラ', 'オリ主'];
+        return (tags || []).filter(tag => {
+            const t = String(tag || '').trim();
+            if (exact.includes(t)) return false;
+            if (/(^|[^a-z])oc([^a-z]|$)/i.test(t)) return false;
+            const low = t.toLowerCase();
+            return !partial.some(k => low.includes(k));
+        });
+    },
+
+    // 标题用什么语言：跟正文语言走（v2.291.0，旧版自动生成/推文生成写死「纯日文」）
+    _titleLangLabel() {
+        return ((AppState.data.pixivData.settings || {}).language === 'cn-only') ? '中文' : '日文';
+    },
+
     // 章节正文 → 纯日语正文：剥掉中文翻译折叠块和所有 HTML 标签
     // 用于把已有章节喂回 AI 时，避免中文译文污染日语生成
     _chapterPlainText(str) {
@@ -3802,9 +4163,11 @@ ${autoPerspectiveInstruction}
         const totalWords = (novel.chapters || []).reduce((s, c) => s + (c.wordCount || 0), 0);
         const pageCount = Math.max(1, Math.round(totalWords / 800));
 
+        // 社团：连载作者（推特上的写手）自己有社团就挂在那家，没有才用第一家
+        const authorCircle = Melonbooks._circleForNovel ? Melonbooks._circleForNovel(novel) : null;
         const product = {
             id: Utils.generateId(),
-            circleId: (m.circles || []).length > 0 ? m.circles[0].id : null,
+            circleId: authorCircle ? authorCircle.id : ((m.circles || []).length > 0 ? m.circles[0].id : null),
             title: novel.title || '無題',
             type: 'novel',
             price: `¥${(Math.ceil(pageCount * 30 / 100) * 100)}`,

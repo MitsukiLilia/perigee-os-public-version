@@ -23,7 +23,7 @@ Object.assign(Twitter, {
         if (!this._isAccountIdValid(editId)) editId = t.activeAccountId;
         this._editingAccountId = editId;
 
-        const npcs = AppState.data.broadcast.officialNpcs || [];
+        const npcs = this._xNpcs();
 
         // 下拉：个人账号 + 论坛 NPC
         const personalOpts = (t.personalAccounts || []).map(a => {
@@ -329,9 +329,9 @@ ${formHtml}`;
     _parseReplies(text) {
         const blocks = text.split(/---\s*REPLY\s*---/i).map(s => s.trim()).filter(Boolean);
         return blocks.map(block => {
-            const author = (block.match(/^AUTHOR:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const handle = (block.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const role = (block.match(/^ROLE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const author = (block.match(/^AUTHOR:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const handle = (block.match(/^HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const role = (block.match(/^ROLE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
             // CONTENT 可能多行（AI 回复换行）→ 捕获到下一个字段标记或块尾，不再被 (.+) 截到第一行
             const contentMatch = block.match(/(?:^|\n)CONTENT:[ \t]*([\s\S]*?)(?=\n[ \t]*(?:TRANSLATION|AUTHOR|HANDLE|ROLE)[ \t]*:|$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
@@ -438,6 +438,12 @@ ${formHtml}`;
         return map[type] || I18n.t('tw.fan_type_default', 'ファン');
     },
 
+    // 提示词用のタイプ名（界面语言に左右されない日本語固定。表示用は _fanTypeLabel）
+    _fanTypeJa(type) {
+        const map = { fan: 'ファン', doujin_writer: '同人作家（文章）', doujin_artist: '同人作家（絵）', cp_fan: 'カプ推しのファン', organizer: '企画主催者', industry: '業界関係者', media: 'メディア関係', event_promo: '同人作家', event_haul: 'ファン', event_repo: 'ファン', fanart_share: '同人作家（絵）', radio_drama: 'ファン' };
+        return map[type] || 'ファン';
+    },
+
     _buildFanFriendsPrompt() {
         const t = this._ensureData();
         const friends = t.fanFriends || [];
@@ -445,44 +451,45 @@ ${formHtml}`;
         const list = friends.map(f =>
             `- ${f.name}（${f.handle}）タイプ: ${f.type}${f.bio ? '、' + f.bio.replace(/\n/g, ' ').slice(0, 60) : ''}`
         ).join('\n');
-        return `\n既存のフォロワー（必ず1〜2名のツイートを含めること）:\n${list}\n上記のフォロワーのNAMEとHANDLEは正確に一致させること。\n`;
+        return `\n既存のフォロワー（このうち1〜2名ほどを今回のタイムラインに登場させる。現在使えないタイプのフォロワーは登場させない）:\n${list}\n登場させるフォロワーの NAME・HANDLE・TYPE は上記と正確に一致させること。\n`;
     },
 
-    // ===== v2.70.0 doujin_writer 最近 pixiv 新作 prompt 注入 =====
-    _buildDoujinWriterNewWorksPrompt() {
+    // ===== doujin_writer の pixiv 新作自宣（v2.293.0 で「先に抽選→結果だけ伝える」に変更） =====
+    // 旧：一覧と確率を提示词に書き、生成後に代码が別途抽選してカードを挂ける → 告知でないツイートにカードが付くことがあった。
+    // 新：ここで「今回告知する文手と作品」を決める。提示词にはその結果だけ載せ、生成後は同じ結果でカードを挂ける。
+    _pickPromoWorks() {
         const t = this._ensureData();
         const writers = (t.fanFriends || []).filter(f => f.type === 'doujin_writer');
-        if (writers.length === 0) return '';
-
+        if (writers.length === 0) return [];
         const novels = (AppState.data.pixivData?.novels || []);
-        // v2.140.0 反查信号自愈：已被任意推链接过的小说 id（含链路A 历次自宣、链路B 点击回填）
+        // 已被任意推链接过的小说 id（含历次自宣、点击回填）→ 不二次宣传
         const linkedIds = new Set((t.npcTweets || []).map(x => x.pixivNovelId).filter(Boolean));
-        // 找出尚可自宣的新作：作者非空 / 非链路B出身 / 未宣传过 / 未被链接过 / 3天内（按 createdAt 降序）
-        // ★筛选必须与 _generateFanTweets 代码反查严格对齐，否则 prompt 仍把已宣传作品喂给 LLM → LLM 反复写自宣 → 重复卡
         const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
-        const recentWorks = novels
-            .filter(n => n.author_npc_id && !n.fromTweetId && !n.promotedOnTwitter && !linkedIds.has(n.id) && n.createdAt && n.createdAt > threeDaysAgo)
-            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-            .slice(0, 10);  // timeline 注入上限 10 篇、避免 prompt 爆炸
+        const picks = [];
+        writers.forEach(w => {
+            // 尚可自宣的新作：非点击懒生成出身 / 未宣传过 / 未被链接过 / 3天内，取最新一篇
+            const recent = novels
+                .filter(n => n.author_npc_id === w.id && !n.fromTweetId && !n.promotedOnTwitter && !linkedIds.has(n.id) && n.createdAt && n.createdAt > threeDaysAgo)
+                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+            if (!recent) return;
+            const promote = w.promoteStyle || 'occasional';
+            const chance = promote === 'active' ? 1.0 : (promote === 'shy' ? 0.05 : 0.3);   // 作者性格闸
+            if (Math.random() > chance) return;
+            picks.push({ writer: w, novel: recent });
+        });
+        return picks.slice(0, 3);   // 一次刷新最多 3 位，避免时间线全是告知
+    },
 
-        if (recentWorks.length === 0) return '';
-
-        const lines = recentWorks.map(n => {
-            const writer = writers.find(w => w.id === n.author_npc_id);
-            if (!writer) return null;
-            const tagsStr = (n.tags || []).slice(0, 5).join(', ');
-            return `- NPC: ${writer.name}（${writer.handle}, promoteStyle: ${writer.promoteStyle || 'occasional'}）\n  最近の新作: 「${n.title}」（pixiv ID: ${n.id}, tags: ${tagsStr}）`;
-        }).filter(Boolean).join('\n\n');
-
-        if (!lines) return '';
-
-        return `\n\n【pixiv 新作情報 — 自宣ツイート判定用】
-以下のフォロワーは最近 pixiv で新作を発表しました。彼女たちの promoteStyle に従って timeline で自然に言及するかどうか決めてください：
-- active: 必ず自宣ツイートを生成（PIXIV_LINK 付き、嬉しそうに / 創作の喜びを語る）
-- occasional: 30% 確率で自宣（時々まとめて告知、控えめに）
-- shy: 5% 確率（基本発信しない、たまに「pixiv 更新しました」程度の短文のみ）
-
-自宣ツイートには PIXIV_NOVEL_ID フィールドに上記の「pixiv ID」をそのまま記入すること（URL は生成しないこと、ID 以外の文字を含めないこと）。アプリ内の pixiv リーダーへ直接ジャンプするために使われます。
+    _buildDoujinWriterNewWorksPrompt(picks) {
+        if (!picks || picks.length === 0) return '';
+        const TONE = { active: '嬉しそうに', occasional: '控えめに', shy: '短くひとことだけ' };
+        const lines = picks.map(p => {
+            const tagsStr = (p.novel.tags || []).slice(0, 5).join(', ');
+            return `- ${p.writer.name}（${p.writer.handle}）の新作: 「${p.novel.title}」（pixiv ID: ${p.novel.id}, tags: ${tagsStr}）告知の調子: ${TONE[p.writer.promoteStyle] || TONE.occasional}`;
+        }).join('\n');
+        return `\n\n【pixiv 新作情報】
+以下のフォロワーは pixiv に新作を投稿したところで、今回のタイムラインでそれぞれ1件、自作の告知ツイートをする（TYPE は doujin_writer、NAME と HANDLE は下記のとおり）。
+その告知ツイートの PIXIV_NOVEL_ID に、下記の pixiv ID をそのまま記入すること（URL は書かない。ID 以外の文字を含めない）。
 
 ${lines}
 `;
@@ -547,45 +554,46 @@ ${lines}
         const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
         const identity = this._getActiveIdentity();
 
-        const accountDesc = identity.type === 'personal' ? 'ファンアカウント' : '公式アニメアカウント';
+        const accountDesc = identity.type === 'personal' ? '個人アカウント' : '公式・関係者アカウント';
         const systemPrompt = `あなたは${accountDesc}のX（Twitter）通知リアクションをシミュレーションしています。
-${accountDesc}が投稿したツイートへのリアルなファン・メディアの反応を生成してください。
+${accountDesc}が投稿したツイートに対する、リアルな反応を生成してください。
 
-アカウント: ${this._esc(identity.name)} (${this._esc(identity.handle)})
+アカウント: ${identity.name} (${identity.handle})
 作品設定（以下の内容を超えて捏造しないこと）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
-通知タイプ: reply (💬) / quote (🔁) / mention (💬) / like (❤️)
-
+通知タイプ: reply（リプライ） / quote（引用） / mention（メンション）
+${this._blockedPromptRule()}
 出力フォーマット（厳守）:
 ---NOTIF---
-TYPE: reply
-FROM_NAME: [ファン名]
+TYPE: [reply / quote / mention のいずれか1つ]
+FROM_NAME: [アカウント名]
 FROM_HANDLE: [@handle]
-FROM_TYPE: [fan/industry/media]
+FROM_TYPE: [fan/industry/media のいずれか1つ]
 CONTENT: [日本語のリプライ・引用・メンション、1-3行]
-TRANSLATION: [中国語翻訳、1行]
+TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 
-3〜5件の通知を生成すること。タイプを自然に混ぜること。`;
+3〜5件の通知を生成すること。タイプや送り主の種類は内容に合わせ、毎回同じ構成にしないこと。`;
 
-        const messages = [{ role: 'user', content: `官方推文内容：\n${tweet.content}\n\n上記のツイートへの通知（リプライ・引用・いいね等）を生成してください。` }];
+        const messages = [{ role: 'user', content: `ツイート内容：\n${tweet.content}\n\n上記のツイートへの通知（リプライ・引用・メンション）を生成してください。` }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
 
         const blocks = raw.split(/---\s*NOTIF\s*---/i).map(s => s.trim()).filter(Boolean);
         const now = Date.now();
         let added = 0;
         for (const block of blocks) {
-            const typeRaw = (block.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'reply';
-            const type = ['reply', 'quote', 'mention', 'like'].includes(typeRaw) ? typeRaw : 'reply';
-            const fromName = (block.match(/^FROM_NAME:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const fromHandle = (block.match(/^FROM_HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const fromTypeRaw = (block.match(/^FROM_TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const typeRaw = ((block.match(/^TYPE:[ \t]*(.+)$/m) || [])[1] || 'reply').toLowerCase();
+            const type = (typeRaw.match(/reply|quote|mention|like/) || ['reply'])[0];
+            const fromName = (block.match(/^FROM_NAME:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const fromHandle = (block.match(/^FROM_HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const fromTypeRaw = (block.match(/^FROM_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
             const fromType = ['fan', 'industry', 'media'].includes(fromTypeRaw) ? fromTypeRaw : 'fan';
             const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nTRANSLATION:|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
             const tlMatch = block.match(/^TRANSLATION:[ \t]*(.+)$/m);
             const translation = tlMatch ? tlMatch[1].trim() : null;
             if (!content) continue;
+            if (this._isExcluded({ handle: fromHandle, author: fromName })) continue;   // ブロック済みは通知にも出さない
             t.notifications.unshift({
                 id: Utils.generateId(),
                 type, fromName, fromHandle, fromType,
@@ -696,7 +704,7 @@ TRANSLATION: [中国語翻訳、1行]
         const container = document.getElementById('twitterDmListContent');
         if (!container) return;
 
-        const npcs = AppState.data.broadcast.officialNpcs || [];
+        const npcs = this._xNpcs();
         const inboxDms = t.inboxDms || [];
         const unreadInbox = inboxDms.filter(d => !d.isRead).length;
 
@@ -925,23 +933,27 @@ TRANSLATION: [中国語翻訳、1行]
             const npc = this._getNpc(this.currentDmNpcId);
             const npcName = npc ? (npc.name || npc.role) : 'NPC';
             const forumData = AppState.data.forumData || {};
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
             const history = t.dms[this.currentDmNpcId].slice(-10);
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan({ content: history.map(m => m.content).join('\n') })) : (AppState.data.broadcast.worldSetting || '');
+            // DM の相手（ユーザーの現在の身分）
+            const me = this._getActiveIdentity();
+            const partnerLine = me.type === 'npc'
+                ? `相手は「${me.name}」（${me.handle}）という作品関係者アカウントです。`
+                : `相手は「${me.name}」（${me.handle}）という一般のアカウントです。`;
 
             const systemPrompt = `あなたはアニメ作品の${npcName}（${npc?.role || '公式NPC'}）としてロールプレイしています。
-X（Twitter）のDMでファンとチャットしています。
+X（Twitter）のDMで会話しています。${partnerLine}
 ${Utils.PROMPTS.npcPersonaBlock(npc)}
-キャラクター設定:
+作品設定:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 
-⚠️ 情報開示の制限: キャラクターとして設定を「知っている」が、ファンとのカジュアルなDMで自分から過去や秘密を語り出さないこと。相手から具体的に聞かれた場合のみ、キャラクターらしくはぐらかすか、軽く触れる程度にすること。
+⚠️ 情報開示の制限: 設定を知っている立場だが、DMで過去や秘密、未公開の内容を自分から語り出さないこと。相手から具体的に聞かれた場合のみ、その人物らしくはぐらかすか、軽く触れる程度にすること。
 
 ルール:
-- ${npcName}としてキャラクターを維持すること
-- キャラクターの口調や話し方に合わせて自然な日本語で返信すること
+- ${npcName}としての人物像を維持すること
+- その人物の口調や話し方に合わせて自然な日本語で返信すること
 - DM返信は簡潔に（最大1〜5行）
 - 上記の設定にないストーリーイベントを捏造しないこと
-- 温かく、本物らしく、魅力的な対話にすること
 - 動画演出（フラッシュバック・ナレーション・モンタージュ等）は観客向けの映像技法であり、キャラクターが実際に目撃したものではない`;
 
             const messages = history.map(m => ({
@@ -984,11 +996,16 @@ ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリ
 
         try {
             const forumData = AppState.data.forumData || {};
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
             const history = dm.messages.slice(-8);
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan({ content: history.map(m => m.content).join('\n') })) : (AppState.data.broadcast.worldSetting || '');
             const senderDesc = dm.senderType === 'collab' ? 'コラボを求める企業・クリエイター' : '熱心なファン';
+            const me = this._getActiveIdentity();
+            const recipientDesc = dm.toKind
+                ? (dm.toKind === 'npc' ? '公式・関係者アカウント' : '個人アカウント')
+                : (me.type === 'npc' ? '公式・関係者アカウント' : '個人アカウント');
+            const recipientName = dm.toName || me.name;
 
-            const systemPrompt = `あなたは${dm.senderName}（${dm.senderHandle}）としてロールプレイしています。${senderDesc}として、X（Twitter）のDMで公式アニメアカウントとチャットしています。
+            const systemPrompt = `あなたは${dm.senderName}（${dm.senderHandle}）としてロールプレイしています。${senderDesc}として、X（Twitter）のDMで${recipientDesc}「${recipientName}」と会話しています。
 
 作品設定（以下の内容を超えて捏造しないこと）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
@@ -996,12 +1013,13 @@ ${Utils.PROMPTS.infoAccessRule()}
 ルール:
 - ペルソナに合わせて自然な日本語で返信すること
 - 最大1〜4行
-- 上記の設定にないストーリーイベントを捏造しないこと`;
+- 上記の設定にないストーリーイベントを捏造しないこと
+- ${dm.senderName} の次の返信の本文だけを書くこと（名前や記号を前に付けない）`;
 
-            const messages = history.map(m => ({
-                role: m.role === 'user' ? 'assistant' : 'user',
-                content: m.content
-            }));
+            // 会話は来信（相手=あなた）から始まるため、履歴は1つの user メッセージにまとめて渡す
+            // （旧実装は role を逆に対応させており、模型は自分の発言を相手の発言として読んでいた）
+            const transcript = history.map(m => `${m.role === 'user' ? recipientName : dm.senderName + '（あなた）'}: ${m.content}`).join('\n');
+            const messages = [{ role: 'user', content: `【これまでのDM】\n${transcript}\n\n${dm.senderName} として、次の返信を書いてください。` }];
 
             const raw = await Utils.callChatAPI(messages, systemPrompt);
             dm.messages.push({ id: Utils.generateId(), role: 'sender', content: raw.trim(), timestamp: Date.now() });
@@ -1035,25 +1053,18 @@ ${Utils.PROMPTS.infoAccessRule()}
 
         try {
             const forumData = AppState.data.forumData || {};
-            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
             const identity = this._getActiveIdentity();
             const history = t.dms[fan.id].slice(-10);
+            const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan({ content: history.map(m => m.content).join('\n') })) : (AppState.data.broadcast.worldSetting || '');
 
-            // ユーザーの身分に応じて反応を変える
-            let identityContext;
-            if (identity.type === 'official') {
-                identityContext = `相手は「${identity.name}」（${identity.handle}）という公式スタッフアカウントです。
-あなたは公式の人からDMをもらって驚いています。敬意と緊張感を持ちつつ、嬉しさを隠せない感じで対応してください。`;
-            } else if (identity.type === 'npc') {
-                identityContext = `相手は「${identity.name}」（${identity.handle}）という作品関係者アカウントです。
-業界の人からのDMに少し緊張しつつ対応してください。`;
-            } else {
-                identityContext = `相手は「${identity.name}」（${identity.handle}）という一般ファンアカウントです。
-同じファン仲間として気軽に、楽しく対応してください。`;
-            }
+            // ユーザーの身分に応じて距離感を変える（緊張は最初のやりとりだけ）
+            const isFirstTurn = history.length <= 2;
+            const identityContext = identity.type === 'npc'
+                ? `相手は「${identity.name}」（${identity.handle}）という作品関係者アカウントです。${isFirstTurn ? '業界の人からDMが来て、少し緊張しています。' : ''}`
+                : `相手は「${identity.name}」（${identity.handle}）という一般ファンアカウントです。同じファン仲間として接すること。`;
 
             const systemPrompt = `あなたは${fan.name}（${fan.handle}）としてロールプレイしています。
-タイプ: ${this._fanTypeLabel(fan.type)}
+タイプ: ${this._fanTypeJa(fan.type)}
 ${fan.bio ? 'プロフィール: ' + fan.bio : ''}
 
 X（Twitter）のDMで会話しています。
@@ -1065,10 +1076,9 @@ ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリ
 ${Utils.PROMPTS.infoAccessRule()}
 ルール:
 - ${fan.name}として自然な日本語で返信すること
-- タイプに合った口調と話題で会話すること（同人作家なら創作の話、CP厨なら推しカプの話など）
+- タイプとプロフィールに合った口調で、話の流れに沿って会話すること
 - DM返信は簡潔に（1〜5行）
-- 上記の設定にないストーリーイベントを捏造しないこと
-- 温かく、リアルな対話にすること`;
+- 上記の設定にないストーリーイベントを捏造しないこと`;
 
             const messages = history.map(m => ({
                 role: m.role === 'user' ? 'user' : 'assistant',
@@ -1093,46 +1103,48 @@ ${Utils.PROMPTS.infoAccessRule()}
         if (!tweet) return;
 
         const forumData = AppState.data.forumData || {};
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan(tweet)) : (AppState.data.broadcast.worldSetting || '');
         const identity = this._getActiveIdentity();
+        const toOfficial = identity.type === 'npc';   // コラボ依頼は公式・関係者アカウントにだけ届く
 
-        const systemPrompt = `あなたは公式アニメアカウントへの受信X（Twitter）DMをシミュレーションしています。
-ファンやコラボ希望者からのリアルな受信DM1〜2件を生成してください。
+        const systemPrompt = `あなたは${toOfficial ? '公式・関係者アカウント' : '個人アカウント'}に届くX（Twitter）のDMをシミュレーションしています。
+${toOfficial ? 'ファンやコラボ希望者' : 'ファン'}からのリアルな受信DMを生成してください。
 
-アカウント: ${this._esc(identity.name)} (${this._esc(identity.handle)})
+アカウント: ${identity.name} (${identity.handle})
 作品設定（以下の内容を超えて捏造しないこと）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 送信者タイプ:
-- fan: 熱心なファン（カジュアルな日本語、個人的なトーン）
-- collab: コラボを求める企業・クリエイター（丁寧な日本語）
-
+- fan: ファン（個人的なトーン）${toOfficial ? '\n- collab: コラボを求める企業・クリエイター（丁寧な日本語）' : ''}
+${this._blockedPromptRule()}
 出力フォーマット（厳守）:
 ---INBOXDM---
 SENDER_NAME: [名前]
 SENDER_HANDLE: [@handle]
-SENDER_TYPE: [fan/collab]
-CONTENT: [DMテキスト、自然な日本語で2〜4文]
+SENDER_TYPE: [${toOfficial ? 'fan/collab' : 'fan'}]
+CONTENT: [DMテキスト、自然な日本語で2〜4文。翻訳は付けない]
 
 1〜2件のDMを生成すること。`;
 
-        const messages = [{ role: 'user', content: `官方ツイート：${tweet.content}\n\nこれに触発されたDMを生成してください。` }];
+        const messages = [{ role: 'user', content: `ツイート：${tweet.content}\n\nこれに触発されたDMを生成してください。` }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
 
         const blocks = raw.split(/---\s*INBOXDM\s*---/i).map(s => s.trim()).filter(Boolean);
         const now = Date.now();
         for (const block of blocks) {
-            const senderName = (block.match(/^SENDER_NAME:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const senderHandle = (block.match(/^SENDER_HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const senderTypeRaw = (block.match(/^SENDER_TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const senderName = (block.match(/^SENDER_NAME:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const senderHandle = (block.match(/^SENDER_HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const senderTypeRaw = (block.match(/^SENDER_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
             const senderType = ['fan', 'collab'].includes(senderTypeRaw) ? senderTypeRaw : 'fan';
             const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nSENDER_|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
             if (!content) continue;
+            if (this._isExcluded({ handle: senderHandle, author: senderName })) continue;   // ブロック済みからは届かない
 
             t.inboxDms.unshift({
                 id: Utils.generateId(),
-                senderName, senderHandle, senderType,
+                senderName, senderHandle, senderType: (toOfficial ? senderType : 'fan'),
+                toName: identity.name, toKind: identity.type,   // 受信した時の身分（返信生成で使う）
                 messages: [{ id: Utils.generateId(), role: 'sender', content, timestamp: now }],
                 isRead: false,
                 timestamp: now
@@ -1176,6 +1188,10 @@ CONTENT: [DMテキスト、自然な日本語で2〜4文]
             }
         }
         Utils.saveData();
+        // 公式身分でファンのツイートにいいねした時：周りに知らせるか尋ねる（ハートの動きが見えてから）
+        if (liking && tweet && tweet.source === 'fan' && this._getActiveIdentity().type === 'npc') {
+            setTimeout(() => this._askPublicizeStaffAction('like', { tweet, name: tweet.authorName || '', handle: tweet.authorHandle || '', tweetContent: tweet.content || '' }), 350);
+        }
     },
 
     // ===== 検索ページ =====
@@ -1293,19 +1309,20 @@ CONTENT: [DMテキスト、自然な日本語で2〜4文]
 
     async _generateSearchTweets(query) {
         const forumData = AppState.data.forumData || {};
-        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = typeof Forum !== 'undefined' ? Forum.getWorldContext(this._tweetScan({ content: query })) : (AppState.data.broadcast.worldSetting || '');
         const systemPrompt = `あなたは日本語アニメX（Twitter）の検索結果ページをシミュレーションしています。
 ユーザーの検索ワード: 「${query}」
-この検索キーワードに関連するファン、メディアアカウント、業界関係者からのリアルなツイートを5〜7件生成してください。
+この検索ワードで実際に見つかりそうなリアルなツイートを5〜7件生成してください。
 
 作品設定（以下の事実のみ使用し、捏造しないこと）:
 ${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
 ${Utils.PROMPTS.infoAccessRule()}
 ルール:
 - すべてのツイートが検索キーワードと明確に関連していること
-- 混ぜること: ファン (fan) / 業界 (industry) / メディア (media)
-- 自然な日本語Twitter: 絵文字、ハッシュタグ、カジュアルなトーン
+- アカウントの種類（fan / industry / media）は検索ワードに合うものにすること。毎回3種類そろえる必要はない
+- アカウントごとに口調・長さが違うこと。絵文字やハッシュタグは、付ける人も付けない人もいる
 - 未公開のストーリーイベントを捏造しないこと
+${this._blockedPromptRule()}
 
 出力フォーマット（厳守）:
 ---STWEET---
@@ -1326,9 +1343,9 @@ TRANSLATION: [中国語（簡体字）翻訳、1行]
         const blocks = text.split(/---\s*STWEET\s*---/i).map(s => s.trim()).filter(Boolean);
         const now = Date.now();
         return blocks.map((block, i) => {
-            const name = (block.match(/^NAME:\s*(.+)$/m) || [])[1]?.trim() || 'ファン';
-            const handle = (block.match(/^HANDLE:\s*(.+)$/m) || [])[1]?.trim() || '@user';
-            const rawType = (block.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'fan';
+            const name = (block.match(/^NAME:[ \t]*(.+)$/m) || [])[1]?.trim() || 'ファン';
+            const handle = (block.match(/^HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim() || '@user';
+            const rawType = (block.match(/^TYPE:[ \t]*(.+)$/m) || [])[1]?.trim() || 'fan';
             const type = ['fan', 'industry', 'media'].includes(rawType) ? rawType : 'fan';
             const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nTRANSLATION:|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
@@ -1350,7 +1367,7 @@ TRANSLATION: [中国語（簡体字）翻訳、1行]
                 retweets: eng.retweets,
                 savedToForumId: null
             };
-        }).filter(Boolean);
+        }).filter(Boolean).filter(x => !this._isExcluded({ handle: x.authorHandle, author: x.authorName }));
     },
 
     _searchFromTrend(tag) {

@@ -1929,7 +1929,8 @@ body.dark-mode .widget-clock {
 
 .setting-row input:not([type="checkbox"]):not([type="radio"]),
 .setting-row select,
-.setting-row textarea {
+.setting-row textarea,
+select.ui-select {
     width: 100%;
     padding: 10px;
     border-radius: var(--radius-sm);
@@ -1944,7 +1945,8 @@ body.dark-mode .widget-clock {
 
 .setting-row input:not([type="checkbox"]):not([type="radio"]):focus,
 .setting-row select:focus,
-.setting-row textarea:focus {
+.setting-row textarea:focus,
+select.ui-select:focus {
     border-color: var(--accent-color);
     box-shadow: 0 0 0 2px var(--accent-shadow);
 }

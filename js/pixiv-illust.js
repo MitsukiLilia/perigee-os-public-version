@@ -398,10 +398,11 @@ Generate image tags:`;
      * @param {Blob[]} [opts.refBlobs] - 六期 P1（2026-09-18）：调用方已解析好的参考图 Blob，仅 gpt-image / openrouter / openai-compat 分支消费。传了这个键（哪怕是空数组）就完全接管参考图逻辑、不再走 Broadcast.getCPRefImages——空数组＝明确「这次不带参考图」，不会静默回退去捞 CP 参考立绘（PV 分镜图按镜头引用的立绘不是「CP 参考立绘」这个概念，走这条独立通路）。不传（undefined）＝其余 5 处调用点的既有行为，原样落到 CP 参考立绘
      * @param {boolean} [opts.strictProvider] - true 时对未匹配任何 case 的 provider 抛出 Error('Unsupported API provider')（仅 pixiv 手动模式原有行为）；默认/未传 = 静默返回 []（其余 5 处原有行为，不视为错误）
      * @param {string} [opts.moduleKey] - D4（2026-08-07 阶段3）：板块标识（'pixiv'/'twitter'/'melonbooks'/'goods'）。存在时用 resolveModuleConfig(moduleKey) 的结果覆盖 opts.config，并把解析出的 nai 透传给 novelai 分支；未传 = 阶段0 行为（直接用 opts.config，novelai 分支自读全局）
+     * @param {string} [opts.styleOverride] - 画风覆盖：非空时整段替换默认正面提示词（config.defaultPositive 与 NAI 的 defaultPositive）
      * @returns {Promise<Blob[]>}
      */
     async dispatchGenerate(opts) {
-        let { positivePrompt, negativePrompt, size, count, config, charCaptions, refCharNames, refBlobs, strictProvider, moduleKey } = opts;
+        let { positivePrompt, negativePrompt, size, count, config, charCaptions, refCharNames, refBlobs, strictProvider, moduleKey, styleOverride } = opts;
 
         // D4 分板块绑定（2026-08-07 阶段3）：moduleKey 存在时用解析结果覆盖调用方传入的全局 config——
         // 调用方传的 opts.config 作废。未绑定/预设已删时 resolveModuleConfig 本就回落全局 imageApiConfig，
@@ -411,6 +412,13 @@ Generate image tags:`;
             const resolved = this.resolveModuleConfig(moduleKey);
             config = resolved.config;
             nai = resolved.nai;
+        }
+
+        // 画风覆盖（v2.294.0）：调用方给了 styleOverride 时，用它整段替换「默认正面提示词」（两条通道都换；负面不动）。
+        // 用于推特画手各自的画风——官方图不传，沿用设置里的默认。
+        if (typeof styleOverride === 'string' && styleOverride.trim()) {
+            config = { ...config, defaultPositive: styleOverride.trim() };
+            nai = { ...(nai || AppState.data.novelaiSettings || {}), defaultPositive: styleOverride.trim() };
         }
 
         // D2 常驻附加提示词（2026-08-07）：非 NovelAI provider 才注入——NAI 走自己的 novelaiSettings.defaultPositive/
@@ -1072,7 +1080,7 @@ Generate image tags:`;
             throw new Error(I18n.t('pixiv_illust.err_no_nai_key', '请先配置 NovelAI API Key'));
         }
 
-        const model = nai.model || 'nai-diffusion-4-5-full';
+        const model = nai.model || 'nai-diffusion-5-full';
         // D5（2026-08-07 阶段4）：NAI 按板块分炉——调用方传了 imageSize（各板块的固定画幅/用户手选尺寸）就 snap 到
         // NAI 面板法定枚举（不再是 nai.resolution 一分辨率打天下）；未传 imageSize 时才回落 nai.resolution 兜底。
         const resolution = imageSize ? this._snapSizeForProvider(imageSize, 'novelai') : (nai.resolution || '1024x1024');

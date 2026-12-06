@@ -156,8 +156,8 @@ const Magazine = {
                 html += this._renderCharaTalkContent(lines);
             } else if (article.type === 'chart') {
                 html += this._renderChartContent(lines);
-            } else if (article.type === 'column' || article.type === 'recap') {
-                // コラム/振り返り特集：段落渲染（按空行分段；不做「名前：」拆分，引用台词原样）
+            } else if (article.type === 'column' || article.type === 'recap' || article.type === 'roundup') {
+                // コラム/振り返り特集/月間まとめ：段落渲染（按空行分段；不做「名前：」拆分，引用台词原样）
                 html += '<div class="magazine-qa-body">';
                 lines.forEach(line => {
                     const trimmed = line.trim();
@@ -180,7 +180,7 @@ const Magazine = {
                     } else {
                         const match = trimmed.match(/^([^：:]+)[：:](.*)$/);
                         if (match) {
-                            const cleanName = this._stripMarkdown(match[1]).trim();
+                            const cleanName = this._stripMarkdown(match[1]).trim().replace(/^[\[［]+|[\]］]+$/g, '');
                             const cleanAnswer = this._stripMarkdown(match[2]).trim();
                             html += `<div class="magazine-qa-answer"><span class="magazine-qa-name">${this._escHtml(cleanName)}：</span>${this._escHtml(cleanAnswer)}</div>`;
                         } else {
@@ -216,6 +216,8 @@ const Magazine = {
                 saveBtn.textContent = I18n.t('magazine.save_to_broadcast', '放送局に保存');
                 saveBtn.disabled = false;
             }
+            // 月間まとめ/振り返り特集は既にある剧情・动向の語り直し——放送局に戻しても新しい情報にならないので保存させない
+            saveBtn.style.display = this._NO_SAVE_TYPES.includes(article.type) ? 'none' : '';
         }
 
         // オーディオドラマ生成按钮 — 仅 charatalk / 访谈系列显示
@@ -538,6 +540,67 @@ const Magazine = {
         }
     },
 
+    // ===== 各生成函数共用的小件 =====
+    // 杂志用的世界观上下文：不带论坛规则和写给论坛 NPC 的讨论指示（WorldContext.get 的 opts.audience）
+    _worldContext() {
+        if (typeof Forum !== 'undefined' && Forum.getWorldContext) return Forum.getWorldContext({ audience: 'magazine' });
+        return AppState.data.broadcast.worldSetting || '';
+    },
+    // 文章类型的日语名（进动向用，不随界面语言变）
+    _TYPE_LABELS_JA: {
+        seiyuu: '声優インタビュー', staff: 'スタッフインタビュー', roundtable: '円卓座談会',
+        poll: '読者投票', feature: 'キャラクター企画', column: 'コラム', reader: '読者コーナー',
+        charatalk: 'キャラ対談', chart: '相関図', roundup: '月間まとめ', recap: '振り返り特集'
+    },
+    // 发刊动向：只记标题和文章类型。用户写的主题是给模型的指示，不能进动向（其他板块会照着它猜文章内容）
+    _emitPublished(article) {
+        if (!article || typeof Utils === 'undefined' || !Utils.emitEvent) return;
+        Utils.emitEvent('magazine_published', 'magazine', {
+            title: article.title,
+            summary: this._TYPE_LABELS_JA[article.type] || '雑誌記事',
+            articleId: article.id
+        });
+    },
+    // 删除文章时把它的发刊动向一并拿掉（旧动向没有 articleId，用标题兜底）
+    _removePublishedEvents(article) {
+        if (!article || !Array.isArray(AppState.data.recentEvents)) return;
+        AppState.data.recentEvents = AppState.data.recentEvents.filter(e => {
+            if (!e || e.type !== 'magazine_published') return true;
+            const d = e.data || {};
+            if (d.articleId) return d.articleId !== article.id;
+            return !(article.title && d.title === article.title);
+        });
+    },
+    // 访谈用的近期动向：只留官方类（新话、官方情报、周边），爆料帖和同人投稿不给受访者看
+    _OFFICIAL_EVENT_TYPES: ['plot_published', 'official_info_added', 'goods_announced'],
+    _officialEventContext(limit) {
+        if (typeof Utils === 'undefined' || !Utils.getRecentEvents) return '';
+        const events = Utils.getRecentEvents({}).filter(e => this._OFFICIAL_EVENT_TYPES.includes(e.type)).slice(0, limit || 3);
+        if (events.length === 0) return '';
+        const labels = Utils.EVENT_TYPE_LABELS || {};
+        const lines = events.map(e => `- [${labels[e.type] || e.type}] ${(e.data && e.data.title) || ''}${e.data && e.data.summary ? ': ' + e.data.summary : ''}`);
+        return `\n【最近の公式の動き】\n${lines.join('\n')}\n`;
+    },
+    // キャラ対談の1行を解析：キャラ名「セリフ」／[キャラ名]「セリフ」。台詞でなければ null。
+    // 「」のあとに文が続く行（地の文の中の引用）は台詞として扱わない；（笑）のような括弧の尾注は tail に分ける
+    _parseTalkLine(t) {
+        const m = String(t || '').match(/^(?:[\[［]([^\]］]+)[\]］]|([^「」、。，,！？!?\s][^「」、。，,！？!?]{0,19}))\s*「(.*)$/);
+        if (!m) return null;
+        let dialogue = m[3], tail = '';
+        const close = dialogue.lastIndexOf('」');
+        if (close >= 0) { tail = dialogue.slice(close + 1).trim(); dialogue = dialogue.slice(0, close); }
+        if (tail && !/^[（(]/.test(tail)) return null;
+        return { name: (m[1] || m[2] || '').trim(), dialogue, tail };
+    },
+    _talkSpeakers(content) {
+        const names = [];
+        String(content || '').replace(/\r\n?/g, '\n').split('\n').forEach(line => {
+            const p = this._parseTalkLine(this._stripMarkdown(line.trim()));
+            if (p && p.name && !names.includes(p.name)) names.push(p.name);
+        });
+        return names;
+    },
+
     // ===== 访谈生成 =====
     async _generateInterview(type) {
         const genToken = this._genToken; // 捕获本次 run 身份（generateArticle 同步 dispatch，首行在任何 await 之前）
@@ -566,7 +629,7 @@ const Magazine = {
             staff: 'スタッフインタビュー（制作側の視点）',
             roundtable: '円卓座談会（複数ゲスト対談形式）'
         }[type] || 'インタビュー';
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} の専属ジャーナリストです。
 リアルで没入感のある${typeLabelStr}を自然な日本語で生成してください。
@@ -579,7 +642,8 @@ THEME: ${theme}
 
 FORMAT RULES:
 - 記者の質問は「――」（全角emダッシュ）で開始すること
-- 回答は「[受訪者名]：[回答]」の形式で、上記リストの正確な名前を使用すること
+- 回答は「名前：発言」の形式で書くこと。名前は上記リストの表記をそのまま使い、括弧で囲まないこと
+- 1回の発言の途中で改行しないこと
 - 座談会の場合：複数の受訪者が交互に発言し、自然なグループ対話にすること
 - 合計6〜10組のQ&A（座談会の場合は最大12組まで可）
 - 温かみのあるプロフェッショナルな雑誌トーン——実際に掲載されたインタビューのように感じられること
@@ -589,28 +653,23 @@ FORMAT RULES:
 
 🚫 絶対禁止ルール（最優先）：
 - ワールドコンテキストに明記されていないストーリー展開・キャラクターの変化・結末を一切捏造しないこと
-- ユーザーがテーマで指定していない限り、今後の展開を予測・示唆・ネタバレしないこと
+- 今後の展開・次の話数・シリーズの結末を予測・示唆・ネタバレしないこと。ユーザーがテーマで特定の展開への言及を指示した場合のみ、その範囲で言及可能
 - 公式情報で発表されたが未公開のコンテンツについては「発表された事実」のみ言及可能。内容への言及は禁止
-
-⚠️ インタビュー特別ルール：
-- 受訪者が今後の展開・次の話数・シリーズの結末について具体的に言及することは禁止
-- 「楽しみにしていてください」「次も頑張ります」のような一般的な前向きコメントのみ許可
-- ユーザーがテーマで特定の展開への言及を指示した場合のみ、その範囲で言及可能
 
 WORLD CONTEXT（この情報のみに基づいて回答すること）:
 ${worldContext || '（世界観未設定 — 記載にないキャラクター名・CP・ストーリーイベントを捏造しないこと。一般的なアニメ業界トークにとどめること）'}
-${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}
+${this._officialEventContext(3)}
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [日本語タイトル、例：「○○役・田中花子 単独インタビュー」]
+TITLE: [記事タイトル]
 
 （本文Q&Aをそのまま開始する。余計なタイトルや説明は不要）`;
 
         const messages = [{ role: 'user', content: 'インタビューを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : theme;
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type, npcIds, theme,
@@ -620,9 +679,7 @@ TITLE: [日本語タイトル、例：「○○役・田中花子 単独イン�
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_interview_done', '✓ インタビュー生成完了'));
@@ -637,48 +694,46 @@ TITLE: [日本語タイトル、例：「○○役・田中花子 単独イン�
         const afterPlotId = document.getElementById('magazineAfterPlot')?.value || '';
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
-        const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} のキャラクター人気投票結果記事を執筆しています。
+        const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} の読者投票の結果発表記事を執筆しています。
 
-FRANCHISE WORLD CONTEXT（ここに記載されたキャラクターのみ使用すること。架空のキャラクターを作らないこと）:
+FRANCHISE WORLD CONTEXT（ここに記載されたものだけを投票対象にすること。架空のキャラクターや出来事を作らないこと）:
 ${worldContext || '（世界観未設定 — 記載にないキャラクター名・CP・ストーリーイベントを捏造しないこと。一般的なアニメ業界トークにとどめること）'}
 ${Utils.PROMPTS.infoAccessRule()}
 POLL THEME: ${theme}
 
 RULES:
-- 作品のキャラクターから5〜8人のリアルな人気ランキングを生成すること
-- 得票率はリアルに：1位は25〜40%、以降自然に減少し、合計約100%にすること
-- 各キャラクターに2〜3件の熱のこもった読者コメントを「」で記載すること
+- 何に投票する企画かは POLL THEME が決める（キャラクター、場面、話数など）。テーマに合う対象を5〜8件選び、順位をつけること
+- 得票率は実際の読者投票らしく。数字は整えすぎないこと
+- 各順位に読者コメントを1〜3件、「」で添えること。件数や長さを順位ごとに揃えなくてよい
 - 読者コメントの内容：推しの理由、感動の声、カップリングへの言及、印象的なシーンへの言及などを混在させること
-- ランキングはワールドコンテキストにおけるキャラクターの役割とファン人気に基づくこと
+- 順位はワールドコンテキストの内容とファン人気に基づくこと
 - すべて日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
 🚫 絶対禁止ルール（最優先）：
 - ワールドコンテキストに明記されていないストーリー展開・キャラクターの変化・結末を一切捏造しないこと
-- ワールドコンテキストに存在しないキャラクターをランキングに含めないこと
+- ワールドコンテキストに存在しないキャラクター・出来事をランキングに含めないこと
 - 読者コメントでも未公開の展開に言及しないこと
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [投票タイトル、例：「第1回キャラクター人気投票 結果発表！」]
+TITLE: [記事タイトル]
 
-1位　[キャラクター名]　XX%
-「[読者コメント1]」
-「[読者コメント2]」
-「[読者コメント3]」
+1位　対象の名前　XX%
+「読者コメント」
+「読者コメント」
 
-2位　[キャラクター名]　XX%
-「[読者コメント1]」
-「[読者コメント2]」
+2位　対象の名前　XX%
+「読者コメント」
 
-（以下同様に続ける）`;
+（以下同様に続ける。順位の行は「N位　名前　XX%」の形を守ること）`;
 
         const messages = [{ role: 'user', content: '人気投票の結果記事を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : theme;
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'poll', npcIds: [], theme,
@@ -688,9 +743,7 @@ TITLE: [投票タイトル、例：「第1回キャラクター人気投票 結�
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_poll_done', '✓ 人気投票生成完了'));
@@ -709,7 +762,7 @@ TITLE: [投票タイトル、例：「第1回キャラクター人気投票 結�
 
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} の楽しいキャラクター企画記事を執筆しています。
 
@@ -721,7 +774,7 @@ ${Utils.PROMPTS.infoAccessRule()}
 RULES:
 - 上記のFEATURE THEMEに特定のキャラクター名が指定されている場合、そのキャラクターのみについて書くこと——他のキャラクターを追加しないこと。これが最優先ルールである
 - テーマにキャラクター指定がない場合、ワールドコンテキストのメインキャラクター（4〜7人）について書くこと
-- 各セクションは ◆ [キャラクター名] で開始すること
+- 各セクションは「◆ キャラクター名」の行で開始すること
 - 内容はワールドコンテキストにおけるキャラクターの性格・習慣・口調・ストーリー設定に合致させること
 - 想像力豊かに楽しく——これは雑誌のファンタジー企画であり、事実報道ではない
 - 具体的なアイテム名・ブランド名・アプリ名は問題なし（各キャラに合うものを創作してよい）
@@ -733,21 +786,21 @@ RULES:
 - キャラクターの性格・口調・関係性はワールドコンテキストに忠実であること
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [記事タイトル、例：「キャラ別・カバンの中身を大公開！」]
+TITLE: [記事タイトル]
 
-◆ [キャラクター名]
-[そのキャラクターの内容 2〜4文]
+◆ キャラクター名
+そのキャラクターの内容（2〜4文）
 
-◆ [キャラクター名]
-[内容]
+◆ キャラクター名
+内容
 
 （テーマで指定されたキャラのみ。指定がなければメインキャラを網羅）`;
 
         const messages = [{ role: 'user', content: 'キャラクター企画記事を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : theme;
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'feature', npcIds: [], theme,
@@ -757,9 +810,7 @@ TITLE: [記事タイトル、例：「キャラ別・カバンの中身を大公
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_feature_done', '✓ キャラクター企画生成完了'));
@@ -781,10 +832,13 @@ TITLE: [記事タイトル、例：「キャラ別・カバンの中身を大公
         const npcs = AppState.data.broadcast.officialNpcs || [];
         const authorNpc = npcs.find(n => n.id === npcIds[0]);
         const authorName = authorNpc ? `${authorNpc.role}${authorNpc.name ? '・' + authorNpc.name : ''}` : '制作スタッフ';
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        // 筆者の職種と人物設定（声優など制作スタッフ以外も筆者になれる。人設が空なら何も足さない）
+        const authorRole = (authorNpc && authorNpc.role) || '制作スタッフ';
+        const authorPersona = authorNpc ? Utils.PROMPTS.npcPersonaBlock(authorNpc) : '';
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} の個人コラム/エッセイを執筆しています。
-筆者は ${authorName} ——制作チームの一員として一人称で執筆すること。
+筆者は ${authorName} ——${authorRole}本人として、一人称で執筆すること。${authorPersona}
 
 COLUMN THEME: 「${theme}」
 
@@ -792,29 +846,29 @@ WORLD CONTEXT:
 ${worldContext || '（世界観未設定 — 記載にないキャラクター名・CP・ストーリーイベントを捏造しないこと。一般的なアニメ業界トークにとどめること）'}
 
 RULES:
-- 制作スタッフの視点から、一人称の個人的で内省的なエッセイを書くこと
+- ${authorRole}である筆者本人の視点から、一人称の個人的で内省的なエッセイを書くこと
 - 温かく率直なトーン——連載コラムのように。フォーマルなインタビューではない
-- テーマ例：制作裏話、演出意図、カットされたシーン、キャラクターデザインの決定過程、制作の苦労、キャラクターへの個人的な想い
+- 題材は COLUMN THEME に沿って、筆者が自分の仕事の現場で見てきたことから書くこと
 - 800〜1200文字
 - カジュアルなエピソード、ユーモア、感動的な場面を含めてよい
 - すべて自然な日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
 🚫 絶対禁止ルール（最優先）：
-- ワールドコンテキストに明記されていないストーリー展開を一切捏造しないこと
+- ワールドコンテキストに明記されていないストーリー展開・キャラクターの変化・結末を一切捏造しないこと
 - 今後の展開を予測・示唆しないこと（ユーザーがテーマで指定した場合のみ許可）
 - 未公開の設定・キャラクター情報を捏造しないこと
 
 OUTPUT FORMAT:
-TITLE: [コラムタイトル、例：「第10話、あのシーンに込めた想い」]
+TITLE: [コラムタイトル]
 
 （本文をそのまま書く。段落は空行で区切る）`;
 
         const messages = [{ role: 'user', content: '制作コラムを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : theme;
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'column', npcIds: [npcIds[0]], theme,
@@ -824,9 +878,7 @@ TITLE: [コラムタイトル、例：「第10話、あのシーンに込めた�
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_column_done', '✓ 制作コラム生成完了'));
@@ -841,7 +893,7 @@ TITLE: [コラムタイトル、例：「第10話、あのシーンに込めた�
 
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} の読者お便りコーナー（読者コーナー）を執筆しています。
 雑誌に届いたファンレターと編集部の返信をシミュレーションすること。
@@ -854,8 +906,8 @@ ${Utils.PROMPTS.infoAccessRule()}
 RULES:
 - 編集部の返信付きの読者レター5〜8通を生成すること
 - 各レターにはペンネーム（PN）と都道府県を付けること
-- レターのスタイルは多様にすること：深い考察の質問、CPについての探り（「○○と△△は付き合ってるんですか？」）、面白い苦情、感動の告白、子供の無邪気な質問、「なぜXが起きたのか」というストーリーへの質問
-- 編集部の返信：真面目で丁寧なもの、ユーモアではぐらかすもの（「ノーコメントです（笑）」）、からかうもの、温かく感謝するものなどを混在させること
+- レターのスタイルは多様にすること：深い考察の質問、CPについての探り、面白い苦情、感動の告白、子供の無邪気な質問、「なぜXが起きたのか」というストーリーへの質問
+- 編集部の返信：真面目で丁寧なもの、ユーモアではぐらかすもの、からかうもの、温かく感謝するものなどを混在させること
 - すべて自然な日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
@@ -865,27 +917,21 @@ RULES:
 - 読者の手紙でも未公開の展開に言及しないこと
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [タイトル、例：「読者のお便りコーナー ～みんなの声、届いてます！～」]
+TITLE: [記事タイトル]
 
-📮 [PN名]（[都道府県]）
-[読者の手紙内容 1-3文]
-
-📝 編集部：
-[編集部の返信 1-3文]
-
-📮 [次のPN名]（[都道府県]）
-[手紙内容]
+📮 ペンネーム（都道府県）
+読者の手紙
 
 📝 編集部：
-[返信]
+編集部の返信
 
-（以下同様に5-8通）`;
+（以下同様に5-8通。手紙も返信も長さは揃えず、一言のものから3文程度のものまで混ぜること）`;
 
         const messages = [{ role: 'user', content: '読者コーナーを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : '読者コーナー';
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'reader', npcIds: [], theme: theme || '読者コーナー',
@@ -895,9 +941,7 @@ TITLE: [タイトル、例：「読者のお便りコーナー ～みんなの�
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_reader_done', '✓ 読者コーナー生成完了'));
@@ -913,7 +957,7 @@ TITLE: [タイトル、例：「読者のお便りコーナー ～みんなの�
 
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} のキャラクター対談企画（キャラ対談）を執筆しています。
 これはキャラクター本人による会話である——声優ではなくキャラクター自身が話していること。
@@ -921,7 +965,7 @@ TITLE: [タイトル、例：「読者のお便りコーナー ～みんなの�
 TALK THEME: 「${theme}」
 
 WORLD CONTEXT:
-${worldContext || '（世界観未設定 — 記載にないキャラクター名・CP・ストーリーイベントを捏造しないこと。一般的なアニメ業界トークにとどめること）'}
+${worldContext || '（世界観未設定 — 記載にないキャラクター名・CP・ストーリーイベントを捏造しないこと。キャラクターたちの日常の範囲の会話にとどめること）'}
 
 ⚠️ 対談の情報開示制限:
 これは雑誌に掲載される対談であり、読者（視聴者）が読むものである。キャラクターは自分の設定を「知っている」が、以下の制約を守ること：
@@ -932,14 +976,14 @@ ${worldContext || '（世界観未設定 — 記載にないキャラクター�
 
 RULES:
 - テーマにキャラクター名が指定されている場合、そのキャラクターのみを使用すること。指定がない場合、ワールドコンテキストから興味深い関係性を持つ2〜3人を選ぶこと
-- 対話形式：[キャラ名]「セリフ」
+- 対話形式：キャラ名「セリフ」（1つの発言は1行。名前を括弧で囲まず、「」のあとに何も付けない）
 - 10〜18回の対話のやり取り——自然で流れるような会話にすること
 - 各キャラクターの口調・性格・癖はワールドコンテキストと完全に一致させること
 - 冒頭に短い編集部のイントロ（1〜2文でシーンを設定、ナレーション口調で「」なし）を入れてもよい
 - テーマ例：日常の雑談、互いをからかう、過去の出来事を振り返る、本音を明かす
 - キャラクターはワールドコンテキストの具体的なストーリーイベントに言及してよい
-- 重要：キャラクターは物語世界の中に生きる人間である——出来事を自ら体験している。自分がアニメ/漫画の中にいることを知らない。絶対に第四の壁を破らないこと。出来事を自分の記憶・体験として語ること（例：「あの時は大変だったよね」であり「あのシーンは感動した」ではない）。ワールドコンテキストはあなたの参考用であり、キャラクターにとっては生きた現実として扱うこと
-- 演出表現 ≠ キャラクターの知識：ワールドコンテキストは観客向けの映像技法（フラッシュバック、ナレーション、モンタージュ）でシーンを描写している。キャラクターは作中で実際に体験したことだけを知っている。例：キャラAがキャラBの日記を読み、その描写にBの過去のフラッシュバック映像が含まれている場合——Aは日記の文面を読んだだけであり、Bの過去を目撃してはいない。観客向けの映像演出として見せられたものを「見た」とキャラクターに言わせないこと
+- 重要：キャラクターは物語世界の中に生きる人間であり、出来事を自ら体験している。自分がアニメ/漫画の中にいることを知らず、第四の壁を破らない。出来事は自分の記憶・体験として語ること。ワールドコンテキストはあなたの参考用であり、キャラクターにとっては生きた現実として扱うこと
+- 演出表現 ≠ キャラクターの知識：ワールドコンテキストは観客向けの映像技法（フラッシュバック、ナレーション、モンタージュ）でシーンを描写している。キャラクターが知っているのは作中で実際に体験したことだけ。観客向けの演出として見せられたものを、キャラクターが「見た」ことにしないこと
 - すべて自然な日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
@@ -948,32 +992,31 @@ RULES:
 - キャラクターが未来の展開を予言・示唆するような発言をしないこと
 
 OUTPUT FORMAT:
-TITLE: [タイトル、例：「放課後クロストーク ～AとBの本音～」]
+TITLE: [記事タイトル]
 
-（短いナレーション導入、1-2文）
+（編集部のイントロを入れる場合はここに1〜2文）
 
-[キャラA]「セリフ」
-[キャラB]「セリフ」
-[キャラA]「セリフ」
+キャラA「セリフ」
+キャラB「セリフ」
+キャラA「セリフ」
 ...`;
 
         const messages = [{ role: 'user', content: 'キャラ対談を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : theme;
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'charatalk', npcIds: [], theme,
+            speakers: this._talkSpeakers(articleContent), // 登場キャラ（放送局に保存するときの要約に使う）
             afterPlotId: afterPlotId || null, title, content: articleContent,
             createdAt: Date.now(), savedToForumId: null
         };
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_charatalk_done', '✓ キャラ対談生成完了'));
@@ -988,7 +1031,7 @@ TITLE: [タイトル、例：「放課後クロストーク ～AとBの本音～
 
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         const systemPrompt = `あなたはアニメ雑誌 ${magazineData.magazineName || 'Animage'} のキャラクター相関図企画（相関図）を作成しています。
 
@@ -1000,31 +1043,27 @@ ${Utils.PROMPTS.infoAccessRule()}
 RULES:
 - フォーカス/テーマに特定のキャラクターが指定されている場合、そのキャラクターの関係性のみを含めること
 - 5〜10組の関係ペアをリストアップすること
-- 各ペア：ワールドコンテキストの具体的なシーン/イベントに言及しながら、1〜2文の生き生きとした描写で関係性を表現すること
-- 矢印で関係の方向を示すこと
+- 各ペアに「短いラベル」と「説明」の両方を書くこと。ラベルは相関図の線の上に載せる短い語句。説明はワールドコンテキストの具体的なシーン/イベントに言及しながら、1〜2文の生き生きとした描写で関係性を表現すること
+- 矢印で関係の方向を示すこと。片方向の矢印（→）のときは、左の人物が右の人物に向けている感情・態度を書くこと
 - 末尾に短い編集部コメント（1〜2文）を入れてもよい
 - ワールドコンテキストに裏付けのないストーリーイベントや関係性を捏造しないこと
 - すべて自然な日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [タイトル、例：「最新話までの人物相関図」]
+TITLE: [記事タイトル]
 
-◆ [キャラA] ⇔ [キャラB]：[双方向の関係を1-2文で描写]
+◆ キャラA ⇔ キャラB：短いラベル｜双方向の関係の説明
 
-◆ [キャラC] → [キャラD]：[片方向の関係（想い・憧れ・敵意など）を1-2文で描写]
+◆ キャラC → キャラD：短いラベル｜CがDに向けている想いや態度の説明
 
-◆ [キャラE] ⇔ [キャラF]：[関係描写]
-
-（以下同様）
-
-※編集部注：[短い補足コメント]`;
+（以下同様。ラベルと説明のあいだは全角の「｜」で区切ること。末尾に編集部の一言を添える場合は「※編集部注：」で始めること）`;
 
         const messages = [{ role: 'user', content: '相関図を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : '相関図';
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'chart', npcIds: [], theme: theme || '相関図',
@@ -1034,9 +1073,7 @@ TITLE: [タイトル、例：「最新話までの人物相関図」]
         if (!magazineData.articles) magazineData.articles = [];
         magazineData.articles.push(article);
         Utils.saveData();
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
-        }
+        this._emitPublished(article);
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
         Utils.showToast(I18n.t('t.mag_chart_done', '✓ 相関図生成完了'));
@@ -1048,10 +1085,11 @@ TITLE: [タイトル、例：「最新話までの人物相関図」]
         const genToken = this._genToken; // 捕获本次 run 身份（generateArticle 同步 dispatch，首行在任何 await 之前）
         const forumData = AppState.data.forumData || {};
         const magazineData = AppState.data.magazineData;
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
 
         // Get recent events for roundup
-        const recentEvents = (typeof Utils !== 'undefined') ? Utils.getRecentEvents({ limit: 15 }) : [];
+        // 雑誌自身の発刊イベントは素材にしない（自分の記事を「今月の出来事」として書き直してしまうため）
+        const recentEvents = (typeof Utils !== 'undefined') ? Utils.getRecentEvents({}).filter(e => e.type !== 'magazine_published').slice(0, 15) : [];
         if (recentEvents.length === 0) {
             Utils.showToast(I18n.t('t.mag_no_recent_events', '最近のイベントがありません。先にコンテンツを生成してください'));
             return;
@@ -1076,23 +1114,22 @@ ${worldContext || '（世界観未設定 — 記載にないキャラクター�
 ${Utils.PROMPTS.infoAccessRule()}
 RULES:
 - 各イベントをセクション分けし、ファン目線で振り返る記事にすること
-- 記者の解説と読者の声（コメント）を自然に混ぜること
-- SNSでの反応、コミュニティの盛り上がりを活き活きと描写すること
+- 記者の解説として書くこと。ファンの反応やコミュニティの盛り上がりには、一覧に書かれている範囲で記者がまとめる形で触れること（個別の読者コメントや投稿を引用の形で作らない）
 - すべて日本語で執筆すること
 - プレーンテキストのみ——Markdownフォーマットは一切使用しないこと
 
 🚫 捏造禁止：上記のイベント一覧とワールドコンテキストに記載された情報のみ使用すること
 
 OUTPUT FORMAT（厳守すること）:
-TITLE: [記事タイトル、例：「今月のファンダム総まとめ！激動の1ヶ月を振り返る」]
+TITLE: [記事タイトル]
 
 （本文をそのまま開始する）`;
 
         const messages = [{ role: 'user', content: '月間まとめ特集記事を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
-        const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+        const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
         const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : '月間まとめ';
-        const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+        const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
 
         const article = {
             id: Utils.generateId(), type: 'roundup', npcIds: [], theme: '月間まとめ',
@@ -1103,9 +1140,7 @@ TITLE: [記事タイトル、例：「今月のファンダム総まとめ！激
         magazineData.articles.push(article);
         Utils.saveData();
 
-        if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('magazine_published', 'magazine', { title: title, summary: '月間まとめ特集' });
-        }
+        this._emitPublished(article);
 
         if (genToken !== this._genToken) return; // 本次 run 已失效（用户关闭弹窗/另开新生成），文章数据已保存，不再自动 toast/跳转抢占当前屏幕
         this.closeGenerateModal();
@@ -1149,9 +1184,9 @@ TITLE: [記事タイトル]
             try {
                 const no = periodNo || 1;
                 const response = await Utils.callChatAPI([{ role: 'user', content: '振り返り特集記事を生成してください。' }], this._buildRecapPrompt(summary, no));
-                const titleMatch = response.match(/^[\*\#\s]*TITLE:[\*\#\s]*(.+)/im);
+                const titleMatch = response.match(/^[\*\#\s]*TITLE[：:][\*\#\s]*(.+)/im);
                 const title = titleMatch ? this._stripMarkdown(titleMatch[1].trim()) : `振り返り特集 第${no}期`;
-                const articleContent = response.replace(/^[\*\#\s]*TITLE:[\*\#\s]*.+\n?/im, '').trim();
+                const articleContent = response.replace(/^[\*\#\s]*TITLE[：:][\*\#\s]*.+\n?/im, '').trim();
                 const titles = (summary.titleIndex || []).filter(Boolean);
                 const theme = titles.length ? `【${titles[0]}】${titles.length > 1 ? '〜【' + titles[titles.length - 1] + '】' : ''}` : `第${no}期`;
                 if (!AppState.data.magazineData) AppState.data.magazineData = { magazineName: 'Animage', articles: [] };
@@ -1164,7 +1199,7 @@ TITLE: [記事タイトル]
                 if (!magazineData.articles) magazineData.articles = [];
                 magazineData.articles.push(article);
                 Utils.saveData();
-                if (Utils.emitEvent) Utils.emitEvent('magazine_published', 'magazine', { title: article.title, summary: article.theme });
+                this._emitPublished(article);
                 this.renderArticleList();
                 Utils.showToast(I18n.t('t.mag_recap_done', '✓ 杂志回顾特集已生成'));
                 return article;
@@ -1179,12 +1214,14 @@ TITLE: [記事タイトル]
     // ===== 人气投票正文渲染 =====
     _POLL_MEDALS: { 1: '🥇', 2: '🥈', 3: '🥉' },
 
+    _POLL_RANK_RE: /^(?:第)?(\d+)位[\s　:：]*(.+?)[\s　]+(\d+(?:\.\d+)?[%％])/,
+
     _renderPollContent(lines) {
         let html = '<div class="magazine-poll-body">';
         let rankBlock = null;
         const flushBlock = () => {
             if (!rankBlock) return;
-            const pct = parseInt(rankBlock.pct) || 0;
+            const pct = parseFloat(rankBlock.pct) || 0;
             const rankNum = parseInt(rankBlock.rank);
             const medal = this._POLL_MEDALS[rankNum] || '';
             const isTop3 = rankNum >= 1 && rankNum <= 3;
@@ -1196,30 +1233,29 @@ TITLE: [記事タイトル]
                     <span class="magazine-poll-pct">${this._escHtml(rankBlock.pct)}</span>
                 </div>
                 <div class="magazine-poll-bar-wrap"><div class="magazine-poll-bar" style="width:${Math.min(pct, 100)}%"></div></div>
-                <div class="magazine-poll-comments">${rankBlock.comments.map(c => `<div class="magazine-poll-comment">「${this._escHtml(c)}」</div>`).join('')}</div>
+                <div class="magazine-poll-comments">${rankBlock.comments.map(c => `<div class="magazine-poll-comment">「${this._escHtml(c.text)}」${this._escHtml(c.tail)}</div>`).join('')}</div>
             </div>`;
             rankBlock = null;
         };
         for (const line of lines) {
             const trimmed = this._stripMarkdown(line.trim());
             if (!trimmed) continue;
-            // 匹配 "N位　名前　XX%" 格式（宽松匹配）
-            const rankMatch = trimmed.match(/^(\d+)位[\s　]+(.+?)[\s　]+(\d+[\.\d]*%)/);
+            // 匹配 "N位　名前　XX%" 格式（宽松：「第N位」、全角 ％、位后带冒号都认）
+            const rankMatch = trimmed.match(this._POLL_RANK_RE);
             if (rankMatch) {
                 flushBlock();
-                rankBlock = { rank: rankMatch[1], name: rankMatch[2].trim(), pct: rankMatch[3], comments: [] };
+                rankBlock = { rank: rankMatch[1], name: rankMatch[2].trim(), pct: rankMatch[3].replace('％', '%'), comments: [] };
                 continue;
             }
-            // 读者评论：「...」格式
-            const commentMatch = trimmed.match(/^「(.+)」$/);
+            // 读者评论：「...」格式（引号后可带（20代・女性）这类尾注）
+            const commentMatch = trimmed.match(/^「(.+)」([^「」]*)$/);
             if (commentMatch && rankBlock) {
-                rankBlock.comments.push(commentMatch[1]);
+                rankBlock.comments.push({ text: commentMatch[1], tail: commentMatch[2].trim() });
                 continue;
             }
-            // 其他文字行：如果没有当前 rankBlock，作为说明文放开头
-            if (!rankBlock) {
-                html += `<div class="magazine-qa-answer" style="color:var(--text-secondary);font-size:13px;margin-bottom:8px;">${this._escHtml(trimmed)}</div>`;
-            }
+            // 其他文字行（开头说明、名次之间的编辑部点评、结尾总评）：先收住当前名次卡，再作为普通段落显示，不丢
+            flushBlock();
+            html += `<div class="magazine-qa-answer" style="color:var(--text-secondary);font-size:13px;margin-bottom:8px;">${this._escHtml(trimmed)}</div>`;
         }
         flushBlock();
         html += '</div>';
@@ -1303,11 +1339,9 @@ TITLE: [記事タイトル]
             const trimmed = this._stripMarkdown(line.trim());
             if (!trimmed) { html += '<div style="height:6px;"></div>'; continue; }
             // 匹配 [キャラ名]「台词」 或 キャラ名「台词」
-            const talkMatch = trimmed.match(/^(?:\[([^\]]+)\]|([^「]+))「(.+)」?$/);
-            if (talkMatch) {
-                const name = (talkMatch[1] || talkMatch[2] || '').trim();
-                const dialogue = (talkMatch[3] || '').replace(/」$/, '');
-                html += `<div class="magazine-charatalk-line"><span class="magazine-charatalk-name">${this._escHtml(name)}</span>「${this._escHtml(dialogue)}」</div>`;
+            const talk = this._parseTalkLine(trimmed);
+            if (talk) {
+                html += `<div class="magazine-charatalk-line"><span class="magazine-charatalk-name">${this._escHtml(talk.name)}</span>「${this._escHtml(talk.dialogue)}」${this._escHtml(talk.tail)}</div>`;
             } else {
                 // 旁白/导入文
                 html += `<div class="magazine-charatalk-narration">${this._escHtml(trimmed)}</div>`;
@@ -1341,14 +1375,21 @@ TITLE: [記事タイトル]
             if (trimmed.startsWith('◆')) {
                 const relMatch = trimmed.match(/^◆\s*(.+?)\s*(⇔|→|←|↔)\s*(.+?)[：:](.+)$/);
                 if (relMatch) {
-                    const charA = relMatch[1].trim();
-                    const charB = relMatch[3].trim();
+                    // 名前を括弧で囲んで出力された場合は括弧を外す
+                    const unwrap = n => n.trim().replace(/^[\[［【]+|[\]］】]+$/g, '').trim();
+                    const charA = unwrap(relMatch[1]);
+                    const charB = unwrap(relMatch[3]);
                     getColor(charA);
                     getColor(charB);
+                    // 「短いラベル｜説明」。｜のない旧形式は全体を説明として扱う（ラベルなし）
+                    const body = relMatch[4].trim();
+                    const bar = body.search(/[｜|]/);
+                    const label = bar > 0 ? body.slice(0, bar).trim() : '';
+                    const desc = bar > 0 ? (body.slice(bar + 1).trim() || label) : body;
                     relationships.push({
                         charA, charB,
                         arrow: relMatch[2],
-                        desc: relMatch[4].trim()
+                        label, desc
                     });
                 } else {
                     plainLines.push(trimmed);
@@ -1416,7 +1457,8 @@ TITLE: [記事タイトル]
             const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
             // Offset label slightly perpendicular to line
             const perpX = -uy * 10, perpY = ux * 10;
-            const shortDesc = rel.desc.length > 12 ? rel.desc.slice(0, 12) + '…' : rel.desc;
+            const lineText = rel.label || rel.desc; // 線の上はラベル（旧形式は説明の先頭）
+            const shortDesc = lineText.length > 12 ? lineText.slice(0, 12) + '…' : lineText;
             svg += `<text x="${mx + perpX}" y="${my + perpY}" text-anchor="middle" dominant-baseline="central" font-size="10" fill="var(--text-secondary,#8391a3)" class="mag-chart-svg-label">${this._escHtml(shortDesc)}</text>`;
         });
 
@@ -1444,7 +1486,7 @@ TITLE: [記事タイトル]
                 </div>
                 <div class="mag-chart-edge">
                     <div class="mag-chart-arrow">${rel.arrow}</div>
-                    <div class="mag-chart-desc">${this._escHtml(rel.desc)}</div>
+                    <div class="mag-chart-desc">${this._escHtml(rel.label && rel.label !== rel.desc ? rel.label + ' — ' + rel.desc : rel.desc)}</div>
                 </div>
                 <div class="mag-chart-node">
                     <div class="mag-chart-avatar" style="--node-color:${colorB};">${this._escHtml(rel.charB.charAt(0))}</div>
@@ -1475,16 +1517,17 @@ TITLE: [記事タイトル]
                 seiyuu: 'これは声優インタビュー（Q&A形式）です。質問行は――で始まります。「——質問内容」の形式で翻訳してください。Q&A構造を維持し、受訪者名は原文のまま残すこと。',
                 staff: 'これは制作スタッフインタビュー（Q&A形式）です。質問行は――で始まります。「——質問内容」の形式で翻訳してください。Q&A構造を維持し、受訪者名は原文のまま残すこと。',
                 roundtable: 'これは座談会（複数人対談Q&A形式）です。質問行は――で始まります。「——質問内容」の形式で翻訳してください。Q&A構造を維持し、発言者名は原文のまま残すこと。',
-                column: 'これはプロデューサー/脚本家のコラムエッセイです。段落構造と一人称の語調を維持すること。',
+                column: 'これは雑誌の連載コラム（エッセイ）です。段落構造と一人称の語調を維持すること。',
                 reader: 'これは雑誌の読者お便りコーナーです。📮で始まるのが読者の手紙、📝で始まるのが編集部の返信です。これらの記号を保持し、手紙/返信の語調の違いを維持すること。',
                 charatalk: 'これはキャラクター対談企画（キャラクター本人の対話）です。「」の対話形式を維持し、キャラクター名は原文のまま残すこと。ナレーション/地の文も翻訳すること。',
-                chart: 'これはキャラクター相関図です。◆と矢印（⇔/→）の形式を維持し、キャラクター名は原文のまま残すこと。関係性の描写と編集部注を翻訳すること。',
-                poll: 'これはキャラクター人気投票結果です。ランキング形式（X位）を維持し、「」内の読者コメントを翻訳すること。',
+                chart: 'これはキャラクター相関図です。◆と矢印（⇔/→）の形式、ラベルと説明を区切る「｜」を維持し、キャラクター名は原文のまま残すこと。ラベル・関係性の描写・編集部注を翻訳すること。',
+                poll: 'これは読者投票の結果発表です。ランキング形式（X位）を維持し、「」内の読者コメントを翻訳すること。',
                 feature: 'これはキャラクター企画特集です。◆キャラクター名の形式を維持し、キャラクター名は原文のまま残すこと。',
+                roundup: 'これは月間まとめ特集です。段落構造を維持すること。',
                 recap: 'これは放送回の振り返り特集です。「」内の引用台詞と各話タイトルは原文のまま残し、それ以外の地の文を翻訳すること。',
             };
             const typeHint = _tlHints[article.type] || '原文の構造を維持すること。';
-            const systemPrompt = `あなたはプロの日中アニメ翻訳者です。以下の日本語雑誌記事を完全に翻訳してください。
+            const systemPrompt = `あなたはプロの日中アニメ翻訳者です。以下の日本語雑誌記事を翻訳してください。
 出力は中国語（簡体字）で書くこと。
 タイプ別ヒント：${typeHint}
 要件：
@@ -1506,11 +1549,16 @@ TITLE: [記事タイトル]
         }
     },
 
+    _NO_SAVE_TYPES: ['roundup', 'recap'],
+    // 企划类文章存进放送局时加在最前面的一行：下游（论坛等）据此知道这是杂志纸面企划、不是本篇里发生的事
+    _KIKAKU_NOTE: '※雑誌の企画ページ（本編の出来事ではない）',
+
     // ===== 存入论坛（先 AI 压缩为 ~300 字摘要，再存为官方情报）=====
     async saveToForum(articleId) {
         const data = AppState.data.magazineData;
         const article = (data.articles || []).find(a => a.id === articleId);
         if (!article) return;
+        if (this._NO_SAVE_TYPES.includes(article.type)) return; // 月間まとめ/振り返り特集は保存対象外（ボタンも出さない）
         if (article.savedToForumId) { Utils.showToast(I18n.t('t.mag_already_saved', 'すでに放送局に保存されています')); return; }
 
         const forumData = AppState.data.forumData;
@@ -1522,53 +1570,61 @@ TITLE: [記事タイトル]
 
         try {
             let summary, category, sourceNpcIds;
+            let isKikaku = false; // 企划类（纸面企划、非本篇）：存入时在开头加 _KIKAKU_NOTE
+            const magName = data.magazineName || 'Animage';
+            const head = `雑誌：${magName}\n記事タイトル：${article.title || ''}\n`;
 
             if (article.type === 'poll' || article.type === 'reader' || article.type === 'chart') {
                 // 结构化内容：保留原文前 600 字，不压缩
                 summary = article.content.slice(0, 600);
                 category = 'setting';
                 sourceNpcIds = [];
+                isKikaku = true;
             } else if (article.type === 'charatalk') {
                 // キャラ対談：AI 压缩，保留「」对白格式 + 各角色立场
-                const npcNames = this._getNpcNames(article.npcIds || []);
+                const speakers = ((article.speakers && article.speakers.length) ? article.speakers : this._talkSpeakers(article.content)).join('、');
                 const systemPrompt = `あなたはアニメ雑誌のキャラ対談整理アシスタントです。以下のキャラクター対談を約350字の要約に圧縮してください。フォーラムでファンが議論する際の参考資料として使用されます。
 出力は中国語（簡体字）で書くこと。
 要件：
+- これは雑誌の紙面企画であり、本編の出来事ではない。対談で語られたことを、本編で起きた出来事として書かないこと
 - 冒頭の一文で対談の登場キャラクターとテーマを説明すること
 - 各キャラクターの最も特徴的な発言・立場を「」付きで原文（日本語）のまま 1-2 句残すこと（キャラクターの口調を失わないため）
 - 残りはキャラクター間のやり取りの流れ・対立点・笑いどころを中国語で要約すること
 - 350字以内に厳守すること
 - 要約本文のみを出力し、タイトルや説明は不要`;
-                const messages = [{ role: 'user', content: `登場キャラ：${npcNames}\n主题：${article.theme}\n\n${article.content}` }];
+                const messages = [{ role: 'user', content: `${head}${speakers ? `登場キャラ：${speakers}\n` : ''}テーマ：${article.theme}\n\n${article.content}` }];
                 summary = (await Utils.callChatAPI(messages, systemPrompt)).trim();
                 category = 'setting';
                 sourceNpcIds = article.npcIds || [];
+                isKikaku = true;
             } else if (article.type === 'feature') {
                 // 角色企划：AI 压缩，保留人物关系/设定亮点
                 const systemPrompt = `あなたはアニメ雑誌のキャラ企画整理アシスタントです。以下のキャラクター特集ページを約300字の要約に圧縮してください。フォーラムでファンが議論する際の参考資料として使用されます。
 出力は中国語（簡体字）で書くこと。
 要件：
+- これは雑誌の紙面企画（編集部の想像を交えたページ）であり、本編の出来事ではない。書かれている内容を、本編で起きた出来事や確定した設定として書かないこと
 - 冒頭の一文で企画テーマを説明すること
 - 取り上げられたキャラクター・設定・関係性のハイライトを 2〜3 点抽出すること
 - 日本語原文のニュアンスを保つこと（重要な固有名詞・キャッチコピーは原文のまま残してよい）
 - 300字以内に厳守すること
 - 要約本文のみを出力し、タイトルや説明は不要`;
-                const messages = [{ role: 'user', content: `企画テーマ：${article.theme}\n\n${article.content}` }];
+                const messages = [{ role: 'user', content: `${head}企画テーマ：${article.theme}\n\n${article.content}` }];
                 summary = (await Utils.callChatAPI(messages, systemPrompt)).trim();
                 category = 'setting';
                 sourceNpcIds = [];
+                isKikaku = true;
             } else if (article.type === 'column') {
                 // コラム：AI 压缩摘要，保留作者 NPC
                 const npcNames = this._getNpcNames(article.npcIds || []);
-                const systemPrompt = `あなたはアニメ雑誌の整理アシスタントです。以下のプロデューサーコラムを約300字の要約に圧縮してください。フォーラムでファンが議論する際の参考資料として使用されます。
+                const systemPrompt = `あなたはアニメ雑誌の整理アシスタントです。以下の連載コラムを約300字の要約に圧縮してください。フォーラムでファンが議論する際の参考資料として使用されます。
 出力は中国語（簡体字）で書くこと。
 要件：
 - 冒頭の一文でコラムの筆者とテーマを説明すること
-- 最も価値のある制作裏話や見解を2〜3点抽出すること
-- 日本語原文のスタイルを保つこと
+- 最も価値のあるエピソードや見解を2〜3点抽出すること
+- 原文の語り口が伝わるように書くこと（直訳調にしない）
 - 300字以内に厳守すること
 - 要約本文のみを出力し、タイトルや説明は不要`;
-                const messages = [{ role: 'user', content: `筆者：${npcNames}\n主题：${article.theme}\n\n${article.content}` }];
+                const messages = [{ role: 'user', content: `${head}筆者：${npcNames}\nテーマ：${article.theme}\n\n${article.content}` }];
                 summary = (await Utils.callChatAPI(messages, systemPrompt)).trim();
                 category = 'interview';
                 sourceNpcIds = article.npcIds || [];
@@ -1578,12 +1634,12 @@ TITLE: [記事タイトル]
                 const systemPrompt = `あなたはアニメ雑誌のインタビュー整理アシスタントです。以下のインタビューを約300字の要約に圧縮してください。フォーラムでファンが議論する際の参考資料として使用されます。
 出力は中国語（簡体字）で書くこと。
 要件：
-- 冒頭の一文で受訪者とインタビューテーマを説明すること
-- 最も価値のあるQ&Aのハイライトを2〜4点抽出すること（受訪者の発言の中で最も印象的な部分を残し、適宜短縮してよい）
-- 日本語原文のスタイルを保つこと
+- 冒頭の一文で話し手とインタビューテーマを説明すること
+- 最も価値のあるQ&Aのハイライトを2〜4点抽出すること（話し手の発言の中で最も印象的な部分を残し、適宜短縮してよい）
+- 原文の語り口が伝わるように書くこと（直訳調にしない）
 - 300字以内に厳守すること
 - 要約本文のみを出力し、タイトルや説明は不要`;
-                const messages = [{ role: 'user', content: `受访者：${npcNames}\n主题：${article.theme}\n\n${article.content}` }];
+                const messages = [{ role: 'user', content: `${head}話し手：${npcNames}\nテーマ：${article.theme}\n\n${article.content}` }];
                 summary = (await Utils.callChatAPI(messages, systemPrompt)).trim();
                 category = 'interview';
                 sourceNpcIds = article.npcIds || [];
@@ -1593,7 +1649,7 @@ TITLE: [記事タイトル]
                 id: Utils.generateId(),
                 category,
                 title: article.title,
-                content: summary,
+                content: isKikaku ? `${this._KIKAKU_NOTE}\n${summary}` : summary,
                 afterPlotId: article.afterPlotId || null,
                 timestamp: Date.now(),
                 sourceNpcIds,
@@ -1638,7 +1694,9 @@ TITLE: [記事タイトル]
     deleteArticle(articleId) {
         if (!confirm(I18n.t('magazine.confirm_delete', 'この記事を削除しますか？'))) return;
         const data = AppState.data.magazineData;
+        const doomed = (data.articles || []).find(a => a.id === articleId);
         data.articles = (data.articles || []).filter(a => a.id !== articleId);
+        this._removePublishedEvents(doomed); // 近期动向里这篇的发刊记录一并删掉，别的板块不再提它
         Utils.saveData();
         Utils.showToast(I18n.t('t.mag_deleted', '削除しました'));
         Navigation.back('magazine');
@@ -2001,29 +2059,33 @@ ${tocHtml}
             const trimmed = this._stripMarkdown(line.trim());
             if (!trimmed) { html += '<div class="gap"></div>'; return; }
             if (article.type === 'poll') {
-                const rankMatch = trimmed.match(/^(\d+)位[\s　]+(.+?)[\s　]+(\d+[\.\d]*%)/);
+                const rankMatch = trimmed.match(this._POLL_RANK_RE);
                 if (rankMatch) { html += `<div class="rank">${this._escHtml(rankMatch[1])}位　${this._escHtml(rankMatch[2])}　${this._escHtml(rankMatch[3])}</div>`; return; }
-                const m = trimmed.match(/^「(.+?)」$/);
-                if (m) { html += `<div class="comment">「${this._escHtml(m[1])}」</div>`; return; }
+                const m = trimmed.match(/^「(.+)」([^「」]*)$/);
+                if (m) { html += `<div class="comment">「${this._escHtml(m[1])}」${this._escHtml(m[2].trim())}</div>`; return; }
             }
             if (article.type === 'feature' && trimmed.startsWith('◆')) {
                 html += `<div class="section-head">${this._escHtml(trimmed)}</div>`; return;
             }
             if (article.type === 'chart' && trimmed.startsWith('◆')) {
-                html += `<div class="pair">${this._escHtml(trimmed)}</div>`; return;
+                html += `<div class="pair">${this._escHtml(trimmed.replace(/\s*[｜|]\s*/, ' — '))}</div>`; return;
+            }
+            if (article.type === 'reader' && trimmed.startsWith('📮')) {
+                html += `<div class="section-head">${this._escHtml(trimmed)}</div>`; return;
             }
             if (article.type === 'charatalk') {
-                const dlg = trimmed.match(/^\[?([^\]「]+?)\]?「(.+?)」$/);
-                if (dlg) { html += `<div class="a"><span class="name">${this._escHtml(dlg[1])}：</span>「${this._escHtml(dlg[2])}」</div>`; return; }
-                if (!trimmed.includes('「')) { html += `<div class="narrator">${this._escHtml(trimmed)}</div>`; return; }
+                const talk = this._parseTalkLine(trimmed);
+                if (talk) { html += `<div class="a"><span class="name">${this._escHtml(talk.name)}：</span>「${this._escHtml(talk.dialogue)}」${this._escHtml(talk.tail)}</div>`; return; }
+                html += `<div class="narrator">${this._escHtml(trimmed)}</div>`; return;
             }
-            if (article.type === 'recap') { html += `<div class="a">${this._escHtml(trimmed)}</div>`; return; }
+            // 段落型・企画型は「名前：」で分けない（本文中のコロンを人名と誤認しないため）
+            if (['recap', 'column', 'roundup', 'poll', 'feature', 'chart', 'reader'].includes(article.type)) { html += `<div class="a">${this._escHtml(trimmed)}</div>`; return; }
             if (trimmed.startsWith('――') || trimmed.startsWith('——')) {
                 html += `<div class="q">${this._escHtml(trimmed)}</div>`; return;
             }
             const nameMatch = trimmed.match(/^([^：:]+)[：:](.*)$/);
             if (nameMatch) {
-                html += `<div class="a"><span class="name">${this._escHtml(this._stripMarkdown(nameMatch[1]).trim())}：</span>${this._escHtml(this._stripMarkdown(nameMatch[2]).trim())}</div>`; return;
+                html += `<div class="a"><span class="name">${this._escHtml(this._stripMarkdown(nameMatch[1]).trim().replace(/^[\[［]+|[\]］]+$/g, ''))}：</span>${this._escHtml(this._stripMarkdown(nameMatch[2]).trim())}</div>`; return;
             }
             html += `<div class="a">${this._escHtml(trimmed)}</div>`;
         });

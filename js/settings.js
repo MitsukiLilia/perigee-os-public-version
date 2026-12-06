@@ -19,6 +19,11 @@ const APISettings = {
         document.getElementById('temperature').oninput = (e) => document.getElementById('tempValue').textContent = e.target.value;
         document.querySelector('.save-api-btn').onclick = this.save;
 
+        // Vertex：导入服务账号 JSON / 区域
+        document.getElementById('vertexImportBtn').onclick = () => document.getElementById('vertexJsonFile').click();
+        document.getElementById('vertexJsonFile').onchange = this.onVertexJsonPicked.bind(this);
+        document.getElementById('vertexRegion').oninput = this.onVertexRegionInput.bind(this);
+
         // 绑定预设事件
         document.getElementById('apiPresetSelect').onchange = this.applyPreset.bind(this);
         document.getElementById('saveApiPresetBtn').onclick = this.savePreset.bind(this);
@@ -49,7 +54,36 @@ const APISettings = {
         const oldHint = urlRow.querySelector('.api-hint');
         if (oldHint) oldHint.remove();
 
+        // Vertex 面板默认收起、Key 输入框默认显示；vertex 分支里再反过来
+        const vertexPanel = document.getElementById('vertexAuthPanel');
+        const keyLabel = document.getElementById('apiKeyLabel');
+        vertexPanel.style.display = 'none';
+        keyInput.style.display = '';
+        keyLabel.textContent = 'API Key';
+        // 从 Vertex 切到别的模式：Key 框里还留着整段凭证 JSON，清掉，免得被当成普通 Key 发出去
+        if (mode !== 'vertex' && Utils.parseVertexCredential(keyInput.value)) keyInput.value = '';
+
         switch (mode) {
+            case 'vertex':
+                // Google Cloud Vertex AI：不填 Key，导入服务账号 JSON（存进 Key 字段，见 Utils.parseVertexCredential）
+                urlRow.style.display = '';
+                urlInput.style.display = 'none';
+                urlInput.value = 'https://aiplatform.googleapis.com';
+                fetchBtn.style.display = '';
+                fetchBtn.textContent = I18n.t('api.vertex_fetch', '获取模型');
+                keyInput.style.display = 'none';
+                vertexPanel.style.display = '';
+                keyLabel.textContent = I18n.t('api.vertex_cred_label', '服务账号凭证');
+                modelInput.placeholder = I18n.t('api.vertex_model_ph', '点「获取模型」选择，或手动填模型名');
+                this.refreshVertexPanel();
+
+                const vertexHint = document.createElement('p');
+                vertexHint.className = 'api-hint';
+                vertexHint.style.cssText = 'font-size:10px; color:#999; margin-top:4px; margin-bottom:0;';
+                vertexHint.textContent = I18n.t('api.vertex_hint', '* 使用 Google Cloud Vertex AI，先在下方导入凭证，再点「获取模型」验证并加载模型');
+                urlRow.appendChild(vertexHint);
+                break;
+
             case 'google':
                 urlRow.style.display = ''; // 保持行可见
                 urlInput.style.display = 'none'; // 只隐藏输入框
@@ -151,6 +185,57 @@ const APISettings = {
         APISettings.updateUIForMode(true);
     },
 
+    // ===== Vertex 凭证面板 =====
+    // 按 Key 框里现有的凭证刷新「已导入 / 未导入」状态和区域框
+    refreshVertexPanel() {
+        const cred = Utils.parseVertexCredential(document.getElementById('apiKey').value);
+        const status = document.getElementById('vertexCredStatus');
+        const regionInput = document.getElementById('vertexRegion');
+        if (cred) {
+            status.textContent = I18n.t('t.set_vertex_loaded', { project: cred.project_id });
+            regionInput.value = cred.region;
+        } else {
+            status.textContent = I18n.t('t.set_vertex_empty', '还没有导入凭证');
+            if (!regionInput.value) regionInput.value = 'global';
+        }
+    },
+
+    onVertexJsonPicked(e) {
+        const input = e.target;
+        const file = input.files && input.files[0];
+        input.value = '';   // 允许重复选同一个文件
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            const parsed = Utils.parseVertexCredential(String(reader.result || ''));
+            if (!parsed) {
+                alert(I18n.t('t.set_vertex_bad_json', '这个文件不是服务账号 JSON（需要包含 client_email、private_key、project_id）'));
+                return;
+            }
+            const region = document.getElementById('vertexRegion').value.trim() || 'global';
+            // 只留调用需要的几项，其余字段不存
+            document.getElementById('apiKey').value = JSON.stringify({
+                client_email: parsed.client_email,
+                private_key: parsed.private_key,
+                project_id: parsed.project_id,
+                region
+            });
+            this.refreshVertexPanel();
+            Utils.showToast(I18n.t('t.set_vertex_imported', '凭证已导入，保存设置后生效'));
+        };
+        reader.onerror = () => alert(I18n.t('t.set_vertex_read_fail', '读取文件失败'));
+        reader.readAsText(file);
+    },
+
+    // 区域改动同步写回 Key 框里的凭证（区域和凭证存在一起，预设也就一并带上）
+    onVertexRegionInput() {
+        const keyInput = document.getElementById('apiKey');
+        const cred = Utils.parseVertexCredential(keyInput.value);
+        if (!cred) return;
+        cred.region = document.getElementById('vertexRegion').value.trim() || 'global';
+        keyInput.value = JSON.stringify(cred);
+    },
+
     // 尝试拉取模型列表 (支持 OpenAI/Google/Claude/DeepSeek)
     async tryFetchModels() {
         let url = document.getElementById('apiUrl').value.trim();
@@ -160,6 +245,9 @@ const APISettings = {
         const select = document.getElementById('modelSelect');
         const manualInput = document.getElementById('manualModel');
 
+        if (mode === 'vertex' && !Utils.parseVertexCredential(key)) {
+            return alert(I18n.t('t.set_vertex_need_json', '请先导入服务账号 JSON'));
+        }
         if (!key) return alert('请先输入 API Key');
 
         // 自动清理 URL 末尾的斜杠
@@ -176,9 +264,34 @@ const APISettings = {
         let models = [];
         let correctBaseUrl = '';
         let lastError = null;
+        let vertexTokenOk = false;   // Vertex：凭证换 token 成功（即凭证本身有效），与「模型列表拉没拉到」分开报
 
         try {
-            if (mode === 'google') {
+            if (mode === 'vertex') {
+                // Vertex AI：先用凭证换 token（等于验证凭证），再拉 Google 发布的模型列表
+                const cred = Utils.parseVertexCredential(key);
+                const token = await Utils.getVertexAccessToken(cred, true);
+                vertexTokenOk = true;
+                let pageToken = '';
+                for (let page = 0; page < 5; page++) {
+                    const listUrl = `https://aiplatform.googleapis.com/v1beta1/publishers/google/models?pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+                    const res = await fetch(listUrl, {
+                        headers: { 'Authorization': `Bearer ${token}`, 'x-goog-user-project': cred.project_id }
+                    });
+                    if (!res.ok) {
+                        lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`;
+                        break;
+                    }
+                    const data = await res.json();
+                    (data.publisherModels || []).forEach(m => {
+                        const id = String(m.name || '').split('/').pop();
+                        if (id && id.includes('gemini') && !models.includes(id)) models.push(id);
+                    });
+                    pageToken = data.nextPageToken || '';
+                    if (!pageToken) break;
+                }
+                success = models.length > 0;
+            } else if (mode === 'google') {
                 // Google AI Studio API
                 console.log('[API Test] Trying Google AI Studio API');
                 const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
@@ -324,9 +437,17 @@ const APISettings = {
                 document.getElementById('apiUrl').value = correctBaseUrl;
             }
 
-            const modeNames = { 'google': 'Google', 'claude': 'Claude', 'openai': 'OpenAI', 'deepseek': 'DeepSeek', 'openrouter': 'OpenRouter', 'pioneer': 'Pioneer' };
+            const modeNames = { 'google': 'Google', 'vertex': 'Vertex AI', 'claude': 'Claude', 'openai': 'OpenAI', 'deepseek': 'DeepSeek', 'openrouter': 'OpenRouter', 'pioneer': 'Pioneer' };
             const modeName = modeNames[mode] || 'API';
             alert(`✓ 成功获取 ${models.length} 个 ${modeName} 模型！${correctBaseUrl && mode !== 'claude' ? `\n基础 URL 已自动更新为: ${correctBaseUrl}` : ''}\n\n请在下拉菜单选择模型，或手动输入模型 ID。`);
+        } else if (mode === 'vertex') {
+            select.innerHTML = '<option value="">拉取失败</option>';
+            if (vertexTokenOk) {
+                // 凭证没问题，只是列表没拿到：手动填模型名照样能用
+                alert(`${I18n.t('t.set_vertex_list_fail', '凭证验证通过，但没有拉到模型列表。\n在 Model ID 里手动填模型名就可以用。')}${lastError ? `\n\n${lastError}` : ''}`);
+            } else {
+                alert(`${I18n.t('t.set_vertex_auth_fail', '✗ 凭证验证失败\n\n可能的原因：\n1. 服务账号的密钥已被删除或停用\n2. 项目没有启用 Vertex AI API\n3. 网络连不上 Google')}${lastError ? `\n\n${lastError}` : ''}`);
+            }
         } else {
             select.innerHTML = '<option value="">拉取失败</option>';
 
@@ -1413,6 +1534,7 @@ const ImageAPISettings = {
         // Bind events
         document.getElementById('imageApiProvider').onchange = this.onProviderChange.bind(this);
         document.getElementById('saveImageApiBtn').onclick = this.save.bind(this);
+        ArtStylePool.render();
 
         // 绑定生图预设事件（D3 2026-08-07，照 APISettings 的聊天预设三件套）
         document.getElementById('imageApiPresetSelect').onchange = this.applyPreset.bind(this);
@@ -1431,7 +1553,7 @@ const ImageAPISettings = {
         // Restore NovelAI settings if saved
         const naiSettings = AppState.data.novelaiSettings;
         if (naiSettings) {
-            if (document.getElementById('naiModel')) document.getElementById('naiModel').value = naiSettings.model || 'nai-diffusion-4-5-full';
+            if (document.getElementById('naiModel')) document.getElementById('naiModel').value = naiSettings.model || 'nai-diffusion-5-full';
             if (document.getElementById('naiProxyUrl')) document.getElementById('naiProxyUrl').value = naiSettings.proxyUrl || '';
             if (document.getElementById('naiResolution')) document.getElementById('naiResolution').value = naiSettings.resolution || '1024x1024';
             if (document.getElementById('naiSteps')) {
@@ -1763,7 +1885,7 @@ const ImageAPISettings = {
         // 避免切一个 OpenRouter 预设就把她已经调好的 NAI 参数静默清空
         if (preset.novelai) {
             const n = preset.novelai;
-            if (document.getElementById('naiModel')) document.getElementById('naiModel').value = n.model || 'nai-diffusion-4-5-full';
+            if (document.getElementById('naiModel')) document.getElementById('naiModel').value = n.model || 'nai-diffusion-5-full';
             if (document.getElementById('naiProxyUrl')) document.getElementById('naiProxyUrl').value = n.proxyUrl || '';
             if (document.getElementById('naiResolution')) document.getElementById('naiResolution').value = n.resolution || '1024x1024';
             if (document.getElementById('naiSteps')) {
@@ -1792,6 +1914,51 @@ const ImageAPISettings = {
 };
 
 // ===== 视频生成 API（火山方舟 Seedance / MiniMax H3，js/video-gen.js 消费 provider/workerUrl/key/model） =====
+// ===== 画手画风池（v2.294.0）=====
+// 推特上粉丝画手的配图用：每条 = 名字 + 一段提示词（整段替换「默认正面提示词」）。空池 = 不启用。
+// 改动即存，不走上面的「保存」按钮。
+const ArtStylePool = {
+    _list() {
+        if (!Array.isArray(AppState.data.artStylePool)) AppState.data.artStylePool = [];
+        return AppState.data.artStylePool;
+    },
+    render() {
+        const box = document.getElementById('artStylePoolList');
+        if (!box) return;
+        const esc = s => Utils.escapeHtml(s);
+        const list = this._list();
+        if (!list.length) {
+            box.innerHTML = `<p style="font-size:11px; color:#999; margin:4px 0 8px;">${I18n.t('api.art_pool_empty', '还没有画风。池子是空的时候，画手的图和官方图用同一套默认提示词。')}</p>`;
+            return;
+        }
+        box.innerHTML = list.map(s => `
+<div style="border:1px solid rgba(128,128,128,0.35); border-radius:8px; padding:8px; margin-bottom:8px;">
+    <div style="display:flex; gap:5px; margin-bottom:5px;">
+        <input type="text" value="${esc(s.name || '')}" placeholder="${esc(I18n.t('api.art_pool_name_ph', '名字（自己看得懂就行）'))}" style="flex:1; margin:0;" onchange="ArtStylePool.update('${esc(s.id)}', 'name', this.value)">
+        <button class="glass-btn small danger" style="width:auto; margin:0;" onclick="ArtStylePool.remove('${esc(s.id)}')">${I18n.t('btn.delete', '删除')}</button>
+    </div>
+    <textarea rows="2" placeholder="${esc(I18n.t('api.art_pool_prompt_ph', '这个画风的正面提示词（画师串和质量词都写在这里）'))}" onchange="ArtStylePool.update('${esc(s.id)}', 'prompt', this.value)">${esc(s.prompt || '')}</textarea>
+</div>`).join('');
+    },
+    add() {
+        this._list().push({ id: Utils.generateId(), name: '', prompt: '' });
+        Utils.saveData();
+        this.render();
+    },
+    update(id, field, value) {
+        const s = this._list().find(x => x.id === id);
+        if (!s || (field !== 'name' && field !== 'prompt')) return;
+        s[field] = String(value || '').trim();
+        Utils.saveData();
+    },
+    remove(id) {
+        if (!confirm(I18n.t('api.art_pool_confirm_delete', '删除这条画风？用着它的画手会改回自动分配。'))) return;
+        AppState.data.artStylePool = this._list().filter(x => x.id !== id);
+        Utils.saveData();
+        this.render();
+    }
+};
+
 const VideoAPISettings = {
     init() {
         // 懒创建配置对象（照 ImageAPISettings.init 的姿势）

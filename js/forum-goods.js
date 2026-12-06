@@ -373,7 +373,7 @@ Object.assign(Forum, {
             const recentPlots = (AppState.data.broadcast.plotProgress || []).slice(-5);
             const plotText = recentPlots.length > 0
                 ? recentPlots.map(p => `・${p.title}：${p.content.slice(0, 80)}`).join('\n')
-                : '（暂无剧情信息）';
+                : '（ストーリー情報なし）';
             const worldSetting = AppState.data.broadcast.worldSetting || '';
             const cpNickname = Broadcast.getCP().cpNickname || '';
 
@@ -418,7 +418,7 @@ PATTERN: ...`;
 ${worldSetting.slice(0, 300)}
 ${cpNickname ? `CP: ${cpNickname}` : ''}
 
-最新剧情：
+最新のストーリー：
 ${plotText}
 ${infoText ? `\n最近の公式情報（ツイート・イベント等）：\n${infoText}` : ''}
 
@@ -533,6 +533,9 @@ ${infoText ? `\n最近の公式情報（ツイート・イベント等）：\n${
         const name = g.name || entry.title || '';
         const concept = entry.content || '';
         const charNames = (g.charNames || []).filter(Boolean);
+        // 盲抽套组（全 N 种随机）：官方商品图是「全种类一览」——每个角色各占一件、整齐排开，不是所有人挤在一件上
+        const isLineup = this._isGoodsLineup(g);
+        const lineupN = charNames.length;
 
         // 世界书匹配角色外观（含非 CP 角色，用文字描述兜底；CP 角色另有参考立绘）
         // 预存外貌 tag 的角色条目（title 精确匹配）剔除——外貌由代码层拼接，省 token
@@ -562,15 +565,21 @@ CRITICAL — this is a PHYSICAL MERCHANDISE PRODUCT PHOTO, not a plain character
 The output MUST depict this exact physical product form:
 ${productFormat}
 
+${isLineup ? `
+CRITICAL — this item is a BLIND / TRADING SET of ${lineupN} varieties (one random piece per purchase).
+The image is the official "full lineup" sheet: exactly ${lineupN} SEPARATE pieces of the same product, identical in size and shape, laid out flat in a tidy evenly spaced grid (one or two rows) on a plain white background, seen straight from the front.
+Each piece shows exactly ONE character — a different character on every piece, bust-up, filling that piece. Never put two characters on the same piece, and never merge the set into one large product.
+All pieces share the same background design and art style so they read as one series.
+` : ''}
 CRITICAL — Character Separation Format:
 When the merchandise features MULTIPLE characters, output in this structured format:
-[SCENE] the physical product form, composition, plain studio background, lighting
+[SCENE] the physical product form, composition, plain studio background, lighting${isLineup ? ` — state the lineup layout here (${lineupN} separate pieces in a grid, one character each, which character is on which piece in order)` : ''}
 [CHAR1] first character's appearance (hair, eyes, outfit, gender)
 [CHAR2] second character's appearance
 When it features ONE or ZERO specific characters, output flat text (no [SCENE]/[CHAR] markers).
 
 Rules:
-- Always a clean official product shot: one single product, centered, plain white / light studio background, soft even product lighting.
+- ${isLineup ? `Always a clean official lineup shot: the ${lineupN} pieces only, plain white background, soft even product lighting.` : 'Always a clean official product shot: one single product, centered, plain white / light studio background, soft even product lighting.'}
 - Render the character artwork ON / AS the product in the exact physical form described above.
 - Extract each character's appearance from the provided character info; keep characters strictly separated in [CHAR] sections.
 - Weave in the design concept (pose, outfit, theme) from the item description.
@@ -582,14 +591,16 @@ Rules:
 Type: ${type} (product form: ${productFormat})
 Name: ${name}
 Design concept: ${concept || '(none)'}
-Featured characters: ${charNames.length ? charNames.join(', ') : '(unspecified)'}
+Featured characters: ${charNames.length ? charNames.join(', ') : '(unspecified)'}${isLineup ? `\nFormat: blind / trading set, ${lineupN} varieties — one piece per character, shown together as a lineup` : ''}
 ${charAppearance ? `\nCharacter appearance database:\n${charAppearance}` : ''}
 
 Generate the product-photo prompt (use [SCENE]/[CHAR1]/[CHAR2] only if multiple characters):`;
 
         try {
             const raw = await Utils.callChatAPI([{ role: 'user', content: userMsg }], systemPrompt);
-            const negative = 'text, watermark, signature, logo, price tag, cluttered background, multiple products, low quality, blurry';
+            const negative = isLineup
+                ? 'text, watermark, signature, logo, price tag, cluttered background, multiple characters on one piece, group shot, low quality, blurry'
+                : 'text, watermark, signature, logo, price tag, cluttered background, multiple products, low quality, blurry';
             // [SCENE]/[CHAR] 解析 + 预存外貌 tag 合并（共用逻辑）
             const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars);
             return { positive: parsed.positive, negative, charCaptions: parsed.charCaptions };
@@ -597,6 +608,11 @@ Generate the product-photo prompt (use [SCENE]/[CHAR1]/[CHAR2] only if multiple 
             console.error('[Goods ImageGen] Prompt build failed:', e);
             return null;
         }
+    },
+
+    // 盲抽套组且角色不止一个 → 商品图画成「全种类一览」（每个角色各一件）
+    _isGoodsLineup(g) {
+        return !!(g && g.blindBox && (g.charNames || []).filter(Boolean).length > 1);
     },
 
     // 同源周边条目：自动発売保留原「预告/受注中」条目 + push 一条「贩售中」副本（副本 goods.sourceGoodsId 指回原条目 id）。
@@ -636,7 +652,9 @@ Generate the product-photo prompt (use [SCENE]/[CHAR1]/[CHAR2] only if multiple 
                 // 内部会把这个值 snap 到 NAI 面板法定枚举
                 const type = entry.goods.type;
                 const squareTypes = ['缶バッジ', 'ぬいぐるみ'];
-                const imgSize = squareTypes.includes(type) ? '1024x1024' : '768x1024';
+                // 盲抽套组的一览图要横向排开，用横图
+                const imgSize = this._isGoodsLineup(entry.goods) ? '1024x768'
+                    : (squareTypes.includes(type) ? '1024x1024' : '768x1024');
 
                 // 关联角色 → 参考立绘过滤（只取出现在名单里的 CP 主角立绘；空名单 → 不挂立绘，纯文字产品照）
                 const refNames = (entry.goods.charNames || []).filter(Boolean);
@@ -736,35 +754,41 @@ Generate the product-photo prompt (use [SCENE]/[CHAR1]/[CHAR2] only if multiple 
             const cpNickname = Broadcast.getCP().cpNickname || '';
             const recentPlots = (AppState.data.broadcast.plotProgress || []).slice(-5);
             const plotText = recentPlots.length > 0
-                ? recentPlots.map(p => `・${p.title}：${p.content.slice(0, 100)}`).join('\n')
-                : '（这是第一话）';
-            const charContext = (AppState.data.broadcast.officialNpcs || []).map(c => `${c.role}${c.name ? `（${c.name}）` : ''}`).join(' / ') || '（未设置）';
+                // 最近一话保留开头和结尾（续写要接的是结尾），更早的只留开头
+                ? recentPlots.map((p, idx) => {
+                    const c = (p.content || '').trim();
+                    const snippet = idx === recentPlots.length - 1
+                        ? (c.length > 700 ? `${c.slice(0, 200)}…（中略）…${c.slice(-450)}` : c)
+                        : c.slice(0, 160);
+                    return `・${p.title}：${snippet}`;
+                }).join('\n')
+                : '（これが第1話）';
+            // 登场角色：取声优 NPC 上登记的配音角色名（officialNpcs 本身是制作组/官方账号，不是剧中人）
+            const voicedChars = [...new Set((AppState.data.broadcast.officialNpcs || []).flatMap(c => c.voicedCharacters || []))];
+            const charContext = voicedChars.join('、');
 
             const titleHint = (titleEl?.value || '').trim();
             const langSuffix = this._buildLangSuffix(lang);
 
-            const systemPrompt = `あなたはアニメ作品の脚本家です。ユーザーの大綱をもとに、自然で読み応えのある剧情本文を執筆してください。
+            const systemPrompt = `あなたはアニメ作品の脚本家です。ユーザーの大綱をもとに、自然で読み応えのあるエピソード本文を執筆してください。
 
 ## 作品設定
 ${worldSetting.slice(0, 400)}
 ${cpNickname ? `\nCP: ${cpNickname}` : ''}
 
-## 登場キャラ・スタッフ
-${charContext}
-
-## 直前の剧情（連続性のため）
+${charContext ? `## 主な登場キャラクター\n${charContext}\n\n` : ''}## 直前のエピソード（連続性のため・時系列順、最後の項目が直前の話）
 ${plotText}
 
 ## 執筆ルール
-- 作品設定 / キャラ / 直前の剧情と矛盾しないこと、人物の語気と物語の連続性を保つこと
+- 作品設定 / キャラ / 直前のエピソードと矛盾しないこと、人物の口調と物語の連続性を保つこと
 - 出力長さ：${lengthSpec}
 - マークダウン不可、プレーンテキストのみ
-- 章タイトルや見出しを付けず、剧情本文だけを書くこと${langSuffix}`;
+- 章タイトルや見出しを付けず、エピソード本文だけを書くこと${langSuffix}`;
 
-            const userPrompt = `${titleHint ? `タイトル：${titleHint}\n` : ''}用户の剧情大綱：
+            const userPrompt = `${titleHint ? `タイトル：${titleHint}\n` : ''}ユーザーのプロット大綱：
 ${outline}
 
-上記の大綱をもとに、剧情本文を執筆してください（長さ：${lengthSpec}）。`;
+上記の大綱をもとに、エピソード本文を執筆してください。`;
 
             const raw = await Utils.callChatAPI([{ role: 'user', content: userPrompt }], systemPrompt);
             contentEl.value = raw.trim();
@@ -817,14 +841,14 @@ ${outline}
 【特典・グッズ】
 （ランチョンマット / ランダムコースター / ブロマイド / ファン証 等、3〜4品）
 
-【開催概要（参考）】
-（架空の開催期間・場所のイメージ、1〜2行）
+【開催案内】
+（公式告知としての案内を1〜2行。実在の店舗名・チェーン名や具体的な日付は書かない。「参考」「イメージ」といった但し書きも書かない）
 
 プレーンテキストのみ。マークダウン不可。${langSuffix}`;
 
             const userPrompt = `作品設定：${worldSetting.slice(0, 200)}
 ${cpNickname ? `CP: ${cpNickname}` : ''}
-最近の剧情：${plotText}
+最近のストーリー：${plotText}
 ${titleHint ? `イベント名（ユーザー入力）：${titleHint}` : ''}
 ${contentHint ? `補足：${contentHint}` : ''}${(document.getElementById('cafeAiHint')?.value.trim()) ? `\nユーザーの希望：${document.getElementById('cafeAiHint').value.trim()}` : ''}
 

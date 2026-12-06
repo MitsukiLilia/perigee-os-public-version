@@ -215,6 +215,13 @@ const Melonbooks = {
         </div>`;
     },
 
+    // 一覧用の小さい表紙（ランキング・特集）：生成済みの表紙があればそれを、無ければ文字のプレースホルダ
+    _miniCover(p) {
+        return p.generatedCoverId
+            ? `<img src="" data-illust-id="${this._escHtml(p.generatedCoverId)}" class="melon-cover-img" alt="${this._escHtml(p.title || '')}">`
+            : this._coverPlaceholder(p, 'mini');
+    },
+
     _renderProductCard(p) {
         const circle = this._getCircle(p.circleId);
         const isFav = (this._ensureData().favorites || []).includes(p.id);
@@ -271,7 +278,7 @@ const Melonbooks = {
                     const circle = product ? this._getCircle(product.circleId) : null;
                     const rankNum = i + 1;
                     const rankCls = rankNum <= 3 ? `melon-rank-badge top-${rankNum}` : 'melon-rank-badge';
-                    const cover = product ? this._coverPlaceholder(product, 'mini') : '<div class="melon-bookish is-mini"></div>';
+                    const cover = product ? this._miniCover(product) : '<div class="melon-bookish is-mini"></div>';
                     return `
                     <div class="melon-ranking-item" onclick="${product ? `Melonbooks.openProduct('${product.id}')` : ''}">
                         <span class="${rankCls}">${rankNum}</span>
@@ -413,6 +420,7 @@ const Melonbooks = {
                 <div class="melon-spec"><span class="melon-spec-label">${I18n.t('melon.spec_type', '種類')}</span><span class="melon-spec-value">${this._PRODUCT_TYPES[p.type] || p.type}</span></div>
                 ${p.pageCount ? `<div class="melon-spec"><span class="melon-spec-label">${I18n.t('melon.spec_pages', 'ページ数')}</span><span class="melon-spec-value">${p.pageCount}p</span></div>` : ''}
                 ${p.size ? `<div class="melon-spec"><span class="melon-spec-label">${I18n.t('melon.spec_format', '判型')}</span><span class="melon-spec-value">${this._escHtml(p.size)}</span></div>` : ''}
+${(Array.isArray(p.characters) && p.characters.length) ? `<div class="melon-spec"><span class="melon-spec-label">${I18n.t('melon.spec_characters', 'キャラクター')}</span><span class="melon-spec-value">${this._escHtml(p.characters.join('、'))}</span></div>` : ''}
                 ${p.rating ? `<div class="melon-spec"><span class="melon-spec-label">${I18n.t('melon.spec_age_rating', '年齢制限')}</span><span class="melon-spec-value">${p.rating === 'R18' ? I18n.t('melon.rating_r18', 'R-18') : I18n.t('melon.rating_all', '全年齢')}</span></div>` : ''}
             </div>
 
@@ -479,6 +487,7 @@ const Melonbooks = {
             <div class="melon-circle-header-info">
                 <h2 class="melon-circle-header-name">${this._escHtml(c.name)}</h2>
                 <div class="melon-circle-header-author">${this._escHtml(c.author || '')}</div>
+                ${c.twitterHandle ? `<div class="melon-circle-header-author">${this._escHtml(c.twitterHandle)}</div>` : ''}
                 <div class="melon-circle-header-tags">${tags}</div>
                 <button class="melon-follow-btn ${isFollowed ? 'following' : ''}" onclick="event.stopPropagation();Melonbooks.toggleFollow('${c.id}')">
                     ${isFollowed ? I18n.t('melon.circle_follow_on', '★ フォロー中') : I18n.t('melon.circle_follow_off', '☆ フォローする')}
@@ -657,22 +666,138 @@ ${c.descriptionTl ? `<details class="tw-tl-block" style="margin-top:6px;"><summa
         }
     },
 
+    // ===== 生成共用ヘルパー（v2.301.0）=====
+    // 世界観：掲示板向けの規則・NPC への議論指示を含まない中立口径（WorldContext.get の opts.audience。雑誌と同じもの）
+    _worldContext() {
+        if (typeof Forum !== 'undefined' && Forum.getWorldContext) return Forum.getWorldContext({ audience: 'magazine' });
+        return (AppState.data.broadcast && AppState.data.broadcast.worldSetting) || '';
+    },
+    // サークルが主に出しているもの（circle.medium）。旧データには無い＝不明として扱う
+    _CIRCLE_MEDIA: ['manga', 'novel', 'music', 'mixed'],
+    _CIRCLE_MEDIUM_JA: { manga: '漫画', novel: '小説', music: '音楽', mixed: '複数ジャンル' },
+    // AI prompt 用：写死日文（_STATUS_LABELS は界面言語に追従するので prompt には使わない）
+    _STATUS_JA: { upcoming: '告知', preorder: '予約受付中', on_sale: '販売中', mail_order: '通販中', sold_out: '完売' },
+    // 新刊・即売会新刊で共用する「捏造しない」一文（三箇所に分かれていた言い方を1つにまとめたもの）
+    _DOUJIN_FACT_RULE: 'キャラクターとCPは作品設定にあるものだけを使い、未公開の設定を既知の事実として扱わないこと。同人誌の中の場面は二次創作であり、原作で実際に起きた出来事として書かないこと',
+
+    _str(v) { return (v === null || v === undefined) ? '' : String(v).trim(); },
+    _clip(v, n) {
+        const s = this._str(v).replace(/\s+/g, ' ');
+        return s.length > n ? s.slice(0, n) + '…' : s;
+    },
+    // 商品の「キャラクター」欄：文字列の配列・最大5件（配列でなければ空）
+    _parseChars(v) {
+        if (!Array.isArray(v)) return [];
+        const out = [];
+        v.forEach(x => { const n = this._str(x); if (n && !out.includes(n)) out.push(n); });
+        return out.slice(0, 5);
+    },
+    // 表紙に描く人物：商品のキャラクター欄。無い商品（旧データ・Pixiv からの書籍化）は、CP が設定されていればその二人
+    _coverChars(p) {
+        const own = this._parseChars(p && p.characters);
+        if (own.length) return own;
+        const cp = (typeof Broadcast !== 'undefined' && Broadcast.getCP) ? Broadcast.getCP() : null;
+        return (cp && cp.hasCP) ? [cp.cpCharA, cp.cpCharB] : [];
+    },
+    _normHandle(h) { return this._str(h).replace(/^[@＠]/, '').toLowerCase(); },
+    // 価格を「¥数字」の文字列に揃える（モデルが数字や ¥ 無しで返しても、カートの計算が壊れないように）
+    _normPrice(v, fallback) {
+        const digits = this._str(v).replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).replace(/[^\d]/g, '');
+        const n = parseInt(digits, 10);
+        return n > 0 ? `¥${n}` : (fallback || '¥500');
+    },
+    // モデルが書いたサークル名 → 登録済みサークル。完全一致を優先し、末尾に括弧書き（ペンネーム等）を付けて返した場合だけ外して再照合
+    _findCircleByName(name, pool) {
+        const list = pool || this._ensureData().circles || [];
+        const raw = this._str(name);
+        if (!raw) return null;
+        const exact = list.find(c => this._str(c.name) === raw);
+        if (exact) return exact;
+        const bare = raw.replace(/\s*[（(][^（()）]*[)）]\s*$/, '').trim();
+        return (bare && bare !== raw) ? (list.find(c => this._str(c.name) === bare) || null) : null;
+    },
+    // 提示词用のサークル1行。opts.desc = 紹介文を載せる（80字まで）／opts.works = 既刊を載せる（直近3点）
+    _circleLine(c, opts) {
+        const o = opts || {};
+        const m = this._ensureData();
+        const parts = [`サークル名: ${c.name}`];
+        if (c.author) parts.push(`作者: ${c.author}`);
+        if (c.medium && this._CIRCLE_MEDIUM_JA[c.medium]) parts.push(`主な頒布物: ${this._CIRCLE_MEDIUM_JA[c.medium]}`);
+        if ((c.tags || []).length) parts.push(`タグ: ${(c.tags || []).join(', ')}`);
+        if (o.desc && c.description) parts.push(`紹介: ${this._clip(c.description, 80)}`);
+        if (o.works) {
+            const past = (m.products || []).filter(p => p.circleId === c.id);
+            parts.push(past.length > 0
+                ? `既刊${past.length}点: ${past.slice(-3).map(p => `「${p.title}」(${this._PRODUCT_TYPES_JA[p.type] || p.type})`).join('、')}`
+                : '既刊なし');
+        }
+        return `- ${parts.join(' ／ ')}`;
+    },
+
+    // ----- SNS（Twitter）の同人作家との紐付け -----
+    _SNS_CREATOR_TYPES: { doujin_artist: 'art', fanart_share: 'art', doujin_writer: 'text' },
+    _fanFriends() {
+        const t = AppState.data.twitterData;
+        return (t && Array.isArray(t.fanFriends)) ? t.fanFriends : [];
+    },
+    // そのハンドルの人が主宰するサークル（無ければ null）
+    _circleOfHandle(handle) {
+        const h = this._normHandle(handle);
+        if (!h) return null;
+        return (this._ensureData().circles || []).find(c => c.twitterHandle && this._normHandle(c.twitterHandle) === h) || null;
+    },
+    // フォロー中の同人作家のうち、まだサークルを持っていない人
+    _snsCreatorsWithoutCircle() {
+        return this._fanFriends().filter(f => f && this._SNS_CREATOR_TYPES[f.type] && this._normHandle(f.handle) && !this._circleOfHandle(f.handle));
+    },
+    // Pixiv 連載の作者（Twitter の書き手 NPC）が主宰するサークル。無ければ null
+    _circleForNovel(novel) {
+        if (!novel || !novel.author_npc_id) return null;
+        const fan = this._fanFriends().find(f => f && f.id === novel.author_npc_id);
+        if (!fan) return null;
+        const m = this._ensureData();
+        return (fan.melonbooksCircleId && (m.circles || []).find(c => c.id === fan.melonbooksCircleId)) || this._circleOfHandle(fan.handle);
+    },
+    // 書籍化候補：3話以上あり、いま店にある商品とまだ結び付いていない連載
+    _bookCandidates() {
+        const m = this._ensureData();
+        const pixivData = AppState.data.pixivData;
+        const novels = (pixivData && Array.isArray(pixivData.novels)) ? pixivData.novels : [];
+        const linked = new Set((m.products || []).map(p => p.pixivNovelId).filter(Boolean));
+        return novels.filter(n => n && n.chapters && n.chapters.length >= 3
+            && !linked.has(n.id)
+            && !(n.melonbooksProductId && (m.products || []).some(p => p.id === n.melonbooksProductId)));
+    },
+
     // ===== AI生成: サークル =====
     async _generateCircles() {
         Utils.showToast(I18n.t('t.melon_circle_generating', 'サークル生成中...'));
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
         const m = this._ensureData();
         const existingCircles = (m.circles || []).map(c => c.name).join('、');
 
+        // SNS で活動している同人作家（フォロー中・サークル未所持）。一人も居なければ、この節も twitterHandle 欄も出さない
+        const creators = this._snsCreatorsWithoutCircle();
+        const snsSection = creators.length > 0 ? `
+## SNSで活動している同人作家
+${creators.map(f => {
+            const bits = [`${f.name || ''}（${f.handle}）${this._SNS_CREATOR_TYPES[f.type] === 'art' ? '絵' : '文'}`];
+            if (f.bio) bits.push(`自己紹介: ${this._clip(f.bio, 60)}`);
+            if (Array.isArray(f.contentTags) && f.contentTags.length) bits.push(`傾向: ${f.contentTags.join(', ')}`);
+            return `- ${bits.join(' ／ ')}`;
+        }).join('\n')}
+この人たちはすでにSNSで二次創作を発表している。今回のサークルのうちいくつかは、この中の人が主宰していてよい（全員を使う必要はなく、全サークルが新しい顔ぶれでもよい）。主宰にした場合は author にその人の名前を、twitterHandle にその人のハンドルをそのまま書き、絵を描く人なら medium は manga、文章を書く人なら novel にすること。一人が主宰するサークルは1つだけ。
+` : '';
+        const handleField = creators.length > 0 ? `
+    "twitterHandle": "上の同人作家が主宰する場合はその人のハンドル。それ以外は null",` : '';
+
         const systemPrompt = `あなたは同人誌即売会の世界をシミュレートするAIです。
-以下の作品世界に対して、リアルな同人サークル情報を生成してください。
+以下の作品世界に対して、同人サークルの情報を生成してください。
 
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントを捏造しないこと。一般的な同人サークルとして生成すること）'}
-${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}
-
+${Utils.PROMPTS.infoAccessRule('doujin')}
+${snsSection}
 ## 既存サークル（重複禁止）
 ${existingCircles || '（なし）'}
 
@@ -680,17 +805,18 @@ ${existingCircles || '（なし）'}
 以下のJSON配列のみを出力すること。説明文やマークダウンは一切不要。
 [
   {
-    "name": "サークル名（日本語、創作的）",
+    "name": "サークル名（日本語）",
     "author": "ペンネーム（日本語）",
+    "medium": "manga|novel|music|mixed（このサークルが主に出しているもの）",${handleField}
     "tags": ["ジャンルタグ1", "タグ2", "タグ3"],
-    "description": "サークル紹介文（50〜100字程度、日本語）",
+    "description": "サークル紹介文（日本語）",
     "descriptionTl": "descriptionの中国語（簡体字）翻訳"
   }
 ]
 
 ## ルール
 - 3〜5サークル生成すること
-- サークル名は同人即売会で実在しそうな日本語名にすること（例：「月下夢想」「紅蓮工房」「星屑レター」）
+- サークルはそれぞれ別の人が運営している。名前の付け方、紹介文の長さと口調がサークル同士で似通わないようにすること
 - タグは作品世界のキャラ名・CP名・ジャンルを反映すること
 - 紹介文は本物のサークルカットのような雰囲気で
 - 既存サークルと名前が重複しないこと`;
@@ -710,53 +836,84 @@ ${existingCircles || '（なし）'}
             throw new Error('サークルが生成されませんでした');
         }
 
+        const byHandle = {};
+        creators.forEach(f => { byHandle[this._normHandle(f.handle)] = f; });
+        let count = 0;
         parsed.forEach(c => {
-            m.circles.push({
+            if (!c || typeof c !== 'object') return;
+            const name = this._str(c.name) || 'unnamed';
+            // 同名サークルは作らない（新刊はサークル名で紐付けるので、同名の2つ目には永遠に本が付かない）
+            if ((m.circles || []).some(x => this._str(x.name) === name)) return;
+
+            const circle = {
                 id: Utils.generateId(),
-                name: c.name || 'unnamed',
-                author: c.author || '',
-                avatarLetter: (c.name || 'S').charAt(0),
+                name,
+                author: this._str(c.author),
+                avatarLetter: name.charAt(0),
                 avatarColor: this._AVATAR_COLORS[Math.floor(Math.random() * this._AVATAR_COLORS.length)],
                 tags: Array.isArray(c.tags) ? c.tags.slice(0, 5) : [],
-                description: c.description || '',
-                descriptionTl: c.descriptionTl || null,
+                description: this._str(c.description),
+                descriptionTl: this._str(c.descriptionTl) || null,
                 createdAt: Date.now()
-            });
+            };
+            if (this._CIRCLE_MEDIA.includes(c.medium)) circle.medium = c.medium;
+
+            // SNS の同人作家が主宰：名簿と照合できた時だけ紐付ける（一人につき1サークル）
+            const key = this._normHandle(c.twitterHandle);
+            const fan = key ? byHandle[key] : null;
+            if (fan) {
+                delete byHandle[key];
+                circle.twitterHandle = fan.handle;
+                if (fan.name) circle.author = fan.name;
+                if (!circle.medium) circle.medium = this._SNS_CREATOR_TYPES[fan.type] === 'art' ? 'manga' : 'novel';
+                fan.melonbooksCircleId = circle.id;
+            }
+            m.circles.push(circle);
+            count++;
         });
 
+        if (count === 0) {
+            throw new Error('サークルが生成されませんでした');
+        }
+
         Utils.saveData();
-        Utils.showToast(I18n.t('t.melon_circle_done', { n: parsed.length }));
+        Utils.showToast(I18n.t('t.melon_circle_done', { n: count }));
         this.switchTab('circle', true);
     },
 
     // ===== AI生成: 商品 =====
     async _generateProducts() {
         Utils.showToast(I18n.t('t.melon_newbook_generating', '新刊生成中...'));
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
         const m = this._ensureData();
-        const circleList = (m.circles || []).map(c => `${c.name}（${c.author}）[タグ: ${(c.tags || []).join(', ')}]`).join('\n');
+        const circleList = (m.circles || []).map(c => this._circleLine(c, { desc: true, works: true })).join('\n');
         const existingTitles = (m.products || []).map(p => p.title).join('、');
 
-        // Pixiv連載完結チェック
-        let pixivContext = '';
-        const pixivData = AppState.data.pixivData;
-        if (pixivData && pixivData.novels && pixivData.novels.length > 0) {
-            const completedNovels = pixivData.novels.filter(n => n.chapters && n.chapters.length >= 3);
-            if (completedNovels.length > 0) {
-                pixivContext = `\n## Pixiv連載情報（書籍化候補）\n${completedNovels.map(n => `- 「${n.title}」${n.chapters.length}話、タグ: ${(n.tags || []).join(', ')}`).join('\n')}\n`;
-            }
-        }
+        // Pixiv連載の書籍化候補（番号で指し返してもらう。タイトルの文字列照合はしない）
+        const candidates = this._bookCandidates();
+        const stripTags = s => this._str(s).replace(/<[^>]*>/g, '');
+        const pixivContext = candidates.length > 0 ? `
+## Pixiv連載情報（書籍化候補）
+${candidates.map((n, i) => {
+            const own = this._circleForNovel(n);
+            return `- N${i + 1}「${stripTags(n.title)}」${n.chapters.length}話、タグ: ${(n.tags || []).join(', ')}${own ? `、作者のサークル: ${own.name}` : ''}`;
+        }).join('\n')}
+` : '';
+        const pixivField = candidates.length > 0 ? `,
+    "pixivRef": "書籍化版の場合だけ候補の番号（N1 など）。それ以外は null"` : '';
+        const pixivRule = candidates.length > 0 ? `
+- Pixiv連載情報のうち1作品だけを書籍化版（type:novel）として出してもよい。その商品は pixivRef に候補の番号を書き、元の連載と同じ作品だと分かるタイトルにすること。作者のサークルが書かれていればそのサークルから出すこと` : '';
+        // 近期动向：メロンブックス自身が出した動向（前回の新刊入荷など）は戻さない
+        const eventContext = Utils.getEventContextPrompt(3, { excludeSource: 'melonbooks' });
 
         const systemPrompt = `あなたは同人ショップ「メロンブックス」の商品リスティングをシミュレートするAIです。
-以下の作品世界とサークル情報に基づいて、リアルな同人誌商品情報を生成してください。
+以下の作品世界とサークル情報に基づいて、同人誌の商品情報を生成してください。
 
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントを捏造しないこと）'}
-${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}
+${Utils.PROMPTS.infoAccessRule('doujin')}
+${eventContext}
 ${pixivContext}
-
 ## 登録済みサークル
 ${circleList || '（サークル未登録）'}
 
@@ -767,7 +924,7 @@ ${existingTitles || '（なし）'}
 以下のJSON配列のみを出力すること。
 [
   {
-    "circleName": "既存サークル名（上のリストから選択）",
+    "circleName": "登録済みサークルのサークル名（名前の部分だけをそのまま）",
     "title": "同人誌タイトル（日本語）",
     "type": "novel|manga|music|anthology",
     "price": "¥XXX",
@@ -775,22 +932,21 @@ ${existingTitles || '（なし）'}
     "size": "A5|B5",
     "rating": "all|R18",
     "tags": ["タグ1", "タグ2"],
-    "sampleText": "あらすじ（80〜150字、日本語）",
-    "sampleTextTl": "sampleTextの中国語（簡体字）翻訳"
+    "characters": ["この本の中心になるキャラクター名（作品設定にある名前そのまま）"],
+    "sampleText": "あらすじ（日本語、150字以内）",
+    "sampleTextTl": "sampleTextの中国語（簡体字）翻訳"${pixivField}
   }
 ]
 
 ## ルール
 - 3〜5商品を生成すること
-- 各商品は必ず既存サークルのいずれかに紐づけること
+- 各商品は必ず登録済みサークルのいずれかに紐づけること。既刊の少ないサークルからも出ること
+- type はそのサークルが主に出しているものと既刊に沿うこと
 - タイトルは同人誌即売会で実在しそうな日本語タイトルにすること
-- 価格は ¥300〜¥2000 の範囲で、ページ数に比例させること
-- type は novel/manga が多め、時々 music/anthology を混ぜること
-- あらすじは同人誌の裏表紙に書かれるような雰囲気で
-- 作品設定に記載されたキャラ名・CP・設定のみを使用すること（記載がなければ捏造しないこと）
-- Pixiv連載情報がある場合、1商品は書籍化版（type:novel）にしてもよい
+- 価格は ¥300〜¥2000 の範囲にすること
+- あらすじは同人誌の裏表紙に書かれるような雰囲気で。同じ回の商品同士で、タイトルの付け方、あらすじの長さと語り口が似通わないようにすること${pixivRule}
 - 既存商品タイトルと重複しないこと
-- 🚫 世界観に存在しない展開やキャラクターを捏造しないこと`;
+- ${this._DOUJIN_FACT_RULE}`;
 
         const messages = [{ role: 'user', content: '新刊情報を生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
@@ -807,38 +963,52 @@ ${existingTitles || '（なし）'}
             throw new Error('商品が生成されませんでした');
         }
 
-        let count = 0;
+        const added = [];
+        let bookUsed = false;
         parsed.forEach(p => {
-            const circle = (m.circles || []).find(c => c.name === p.circleName);
+            if (!p || typeof p !== 'object') return;
+            let circle = this._findCircleByName(p.circleName);
+
+            // 書籍化版：番号が候補に当たる最初の1冊だけ。連載と商品を双方向に結ぶ
+            let novel = null;
+            const refMatch = this._str(p.pixivRef).match(/^N?(\d+)$/i);
+            if (refMatch && !bookUsed) {
+                novel = candidates[parseInt(refMatch[1], 10) - 1] || null;
+                if (novel) circle = this._circleForNovel(novel) || circle;
+            }
             if (!circle) return; // サークルが見つからない場合はスキップ
 
-            m.products.push({
+            const product = {
                 id: Utils.generateId(),
                 circleId: circle.id,
-                title: p.title || 'untitled',
-                type: this._GENERATABLE_TYPES.includes(p.type) ? p.type : 'novel',
-                price: p.price || '¥500',
+                title: this._str(p.title) || 'untitled',
+                type: novel ? 'novel' : (this._GENERATABLE_TYPES.includes(p.type) ? p.type : 'novel'),
+                price: this._normPrice(p.price),
                 pageCount: parseInt(p.pageCount) || null,
-                size: p.size || 'A5',
+                size: this._str(p.size) || 'A5',
                 rating: p.rating === 'R18' ? 'R18' : 'all',
                 tags: Array.isArray(p.tags) ? p.tags.slice(0, 5) : [],
-                sampleText: p.sampleText || '',
-                sampleTextTl: p.sampleTextTl || null,
+                characters: this._parseChars(p.characters),
+                sampleText: this._str(p.sampleText),
+                sampleTextTl: this._str(p.sampleTextTl) || null,
                 isNew: true,
                 status: 'on_sale',
                 statusPlotId: null,
                 eventId: null,
-                pixivNovelId: null,
+                pixivNovelId: novel ? novel.id : null,
                 createdAt: Date.now()
-            });
-            count++;
+            };
+            if (novel) { novel.melonbooksProductId = product.id; bookUsed = true; }
+            m.products.push(product);
+            added.push(product);
         });
+        const count = added.length;
 
         Utils.saveData();
 
-        // イベント発射
+        // イベント発射（書名は実際に棚に並んだものから取る）
         if (count > 0 && typeof Utils !== 'undefined' && Utils.emitEvent) {
-            const titles = parsed.slice(0, 3).map(p => p.title).join('、');
+            const titles = added.slice(0, 3).map(p => p.title).join('、');
             Utils.emitEvent('doujin_published', 'melonbooks', { title: `新刊${count}冊入荷`, summary: titles });
         }
 
@@ -851,25 +1021,23 @@ ${existingTitles || '（なし）'}
         this.switchTab('new', true);
 
         // 非同期で表紙画像を生成（renderの後に実行）
-        this._generateProductCovers(m.products.slice(-count));
+        this._generateProductCovers(added);
     },
 
     // ===== AI生成: イベント =====
     async _generateEvent() {
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const worldContext = this._worldContext();
         Utils.showToast(I18n.t('t.melon_event_generating', 'イベント生成中...'));
         const m = this._ensureData();
-        const circleList = (m.circles || []).map(c => c.name).join('、');
-        const existingEvents = (m.events || []).map(e => e.name).join('、');
+        const circleList = (m.circles || []).map(c => this._circleLine(c)).join('\n');
+        const existingEvents = (m.events || []).map(e => `- 「${e.name}」（${this._EVENT_TYPES_JA[e.type] || e.type || ''}${e.date ? '・' + e.date : ''}）`).join('\n');
 
         const systemPrompt = `あなたは同人即売会の運営をシミュレートするAIです。
-以下の作品世界に対して、リアルな同人即売会イベントを1つ生成してください。
+以下の作品世界に対して、同人即売会イベントを1つ生成してください。
 
 ## 作品世界の情報
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントを捏造しないこと）'}
-${Utils.PROMPTS.infoAccessRule()}
-${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}
+${Utils.PROMPTS.infoAccessRule('doujin')}
 
 ## 登録済みサークル
 ${circleList || '（なし）'}
@@ -880,18 +1048,19 @@ ${existingEvents || '（なし）'}
 ## 出力形式（厳守）
 以下のJSONオブジェクトのみを出力すること。
 {
-  "name": "イベント名（日本語、例：『○○ONLY -副題-』）",
+  "name": "イベント名（日本語）",
   "type": "comike|only|online",
-  "date": "20XX年X月X日",
-  "venue": "会場名（例：東京ビッグサイト 西ホール）",
+  "date": "開催日",
+  "venue": "会場名",
   "description": "イベント概要（100〜200字、日本語、告知文の雰囲気で）",
-  "participatingCircles": ["サークル名1", "サークル名2"]
+  "participatingCircles": ["登録済みサークルのサークル名（名前の部分だけをそのまま）"]
 }
 
 ## ルール
 - コミケ・オンリー・オンラインのいずれか
 - オンリーの場合、作品世界のジャンル名やCPを冠すること
-- 参加サークルは既存サークルから2〜5つ選ぶこと（全員でなくてよい）
+- これは開催の第一報で、開催はまだ先である。開催日は既存イベントの日程と矛盾しないこと
+- 参加サークルは登録済みサークルから2〜5つ選ぶこと（全員でなくてよい）
 - 告知文はTwitterやpixivの告知に載るようなリアルなトーンで
 - 既存イベントと名前が重複しないこと`;
 
@@ -905,22 +1074,22 @@ ${existingEvents || '（なし）'}
         } catch (e) {
             throw new Error('イベントデータの解析に失敗しました');
         }
+        if (!parsed || typeof parsed !== 'object') throw new Error('イベントデータの解析に失敗しました');
 
-        // 参加サークルのIDを解決
-        const circleIds = (parsed.participatingCircles || [])
-            .map(name => {
-                const c = (m.circles || []).find(c => c.name === name);
-                return c ? c.id : null;
-            })
-            .filter(Boolean);
+        // 参加サークルのIDを解決（配列でなければ空扱い・重複は1つに）
+        const circleIds = [];
+        (Array.isArray(parsed.participatingCircles) ? parsed.participatingCircles : []).forEach(name => {
+            const c = this._findCircleByName(name);
+            if (c && !circleIds.includes(c.id)) circleIds.push(c.id);
+        });
 
         const event = {
             id: Utils.generateId(),
-            name: parsed.name || 'イベント',
+            name: this._str(parsed.name) || 'イベント',
             type: ['comike', 'only', 'online'].includes(parsed.type) ? parsed.type : 'other',
-            date: parsed.date || '',
-            venue: parsed.venue || '',
-            description: parsed.description || '',
+            date: this._str(parsed.date),
+            venue: this._str(parsed.venue),
+            description: this._str(parsed.description),
             circleIds,
             isUpcoming: true,
             phase: 'announced',
@@ -934,16 +1103,21 @@ ${existingEvents || '（なし）'}
         // doujin_event は即売会が preopen に進んだ時に _advanceEventPhase 内で発射する。
         // 生成時は phase='announced'（闸门閉）なので、ここでは発射しない（事件流と闸门を同期）。
 
-        Utils.showToast(I18n.t('t.melon_event_done', '✓ イベント生成完了 — 新刊を生成中...'));
         this.openEvent(event.id);
 
+        // 参加サークルを1つも特定できなかった時は、新刊を作らずにそう伝える（「新刊を生成中...」で止まったままにしない）
+        if (circleIds.length === 0) {
+            Utils.showToast(I18n.t('t.melon_event_done_no_circles', '✓ イベント生成完了（参加サークルを特定できなかったため、新刊は生成していません）'), 4000);
+            return;
+        }
+        Utils.showToast(I18n.t('t.melon_event_done', '✓ イベント生成完了 — 新刊を生成中...'));
+
         // 即売会参加サークルの新刊を自動生成
-        if (circleIds.length > 0) {
-            try {
-                await this._generateEventProducts(event.id, circleIds);
-            } catch (e) {
-                console.error('[Melonbooks] Event product generation error:', e);
-            }
+        try {
+            await this._generateEventProducts(event.id, circleIds);
+        } catch (e) {
+            console.error('[Melonbooks] Event product generation error:', e);
+            Utils.showToast(I18n.t('t.melon_gen_error', '生成エラー: ') + e.message, 4000);
         }
     },
 
@@ -953,13 +1127,10 @@ ${existingEvents || '（なし）'}
         const ev = (m.events || []).find(e => e.id === eventId);
         if (!ev) return;
 
-        const forumData = AppState.data.forumData || {};
-        const worldContext = (typeof Forum !== 'undefined' && Forum.getWorldContext) ? Forum.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
-
-        const circleInfo = circleIds.map(cid => {
-            const c = this._getCircle(cid);
-            return c ? `${c.name}（${c.author}）[タグ: ${(c.tags || []).join(', ')}]` : null;
-        }).filter(Boolean);
+        const worldContext = this._worldContext();
+        const circles = circleIds.map(cid => this._getCircle(cid)).filter(Boolean);
+        const circleInfo = circles.map(c => this._circleLine(c, { desc: true, works: true }));
+        const existingTitles = (m.products || []).map(p => p.title).join('、');
 
         const systemPrompt = `あなたは同人即売会の新刊情報をシミュレートするAIです。
 以下のイベントに参加するサークルの新刊を生成してください。
@@ -968,39 +1139,50 @@ ${existingEvents || '（なし）'}
 名前: ${ev.name}
 種類: ${this._EVENT_TYPES_JA[ev.type] || ev.type}
 日程: ${ev.date || '未定'}
+会場: ${ev.venue || '未定'}
+概要: ${ev.description || '（なし）'}
+現在は開催の告知が出た段階で、開催はまだ先。ここで生成する新刊は予約受付中の扱いになる。
 
 ## 作品世界
 ${worldContext || '（世界観未設定 — キャラクター名・CP・ストーリーイベントを捏造しないこと）'}
-${Utils.PROMPTS.infoAccessRule()}
+${Utils.PROMPTS.infoAccessRule('doujin')}
 
 ## 参加サークル
 ${circleInfo.join('\n')}
+
+## 既存商品タイトル（重複禁止）
+${existingTitles || '（なし）'}
 
 ## 出力形式（厳守）
 以下のJSON配列のみを出力すること。各サークルにつき1冊の新刊を生成。
 [
   {
-    "circleName": "サークル名",
-    "title": "新刊タイトル",
+    "circleName": "参加サークルのサークル名（名前の部分だけをそのまま）",
+    "title": "新刊タイトル（日本語）",
     "type": "novel|manga|music|anthology",
     "price": "¥XXX",
     "pageCount": 数字,
     "size": "A5|B5",
     "rating": "all|R18",
     "tags": ["タグ1", "タグ2"],
-    "sampleText": "あらすじ（50〜100字）",
+    "characters": ["この本の中心になるキャラクター名（作品設定にある名前そのまま）"],
+    "sampleText": "あらすじ（日本語、100字以内）",
     "sampleTextTl": "sampleTextの中国語（簡体字）翻訳"
   }
 ]
 
 ## ルール
-- 各サークルのタグ・傾向に合った内容にすること
-- イベント限定感のある同人誌にすること（イベント名を意識した内容）
-- 価格は ¥300〜¥1500
-- 🚫 世界観に存在しない展開を捏造しないこと`;
+- 各サークルのタグ・傾向・既刊に合った内容にすること。type はそのサークルが主に出しているものに沿うこと
+- このイベントに合わせて出す新刊であること。作品やCPを冠したイベントならその主題に沿い、ジャンルを問わない総合イベントなら内容をイベント名に寄せる必要はない
+- 価格は ¥300〜¥1500 の範囲にすること
+- 既存商品タイトルと重複しないこと
+- ${this._DOUJIN_FACT_RULE}`;
 
         const messages = [{ role: 'user', content: `${ev.name}の新刊情報を生成してください。` }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
+
+        // 生成を待つ間に即売会が削除されていたら、結果は捨てる（存在しない即売会に本をぶら下げない）
+        if (!(m.events || []).some(e => e.id === eventId)) return;
 
         let parsed;
         try {
@@ -1011,47 +1193,57 @@ ${circleInfo.join('\n')}
             return;
         }
 
-        if (!Array.isArray(parsed)) return;
+        if (!Array.isArray(parsed)) {
+            Utils.showToast(I18n.t('t.melon_newbook_parse_failed', '新刊データの解析に失敗しました'));
+            return;
+        }
 
-        let count = 0;
+        // 今回の参加サークルの本だけ・1サークル1冊
+        const added = [];
+        const seen = new Set();
         parsed.forEach(p => {
-            const circle = (m.circles || []).find(c => c.name === p.circleName);
-            if (!circle) return;
+            if (!p || typeof p !== 'object') return;
+            const circle = this._findCircleByName(p.circleName, circles);
+            if (!circle || seen.has(circle.id)) return;
+            seen.add(circle.id);
 
-            m.products.push({
+            const product = {
                 id: Utils.generateId(),
                 circleId: circle.id,
-                title: p.title || 'untitled',
+                title: this._str(p.title) || 'untitled',
                 type: this._GENERATABLE_TYPES.includes(p.type) ? p.type : 'novel',
-                price: p.price || '¥500',
+                price: this._normPrice(p.price),
                 pageCount: parseInt(p.pageCount) || null,
-                size: p.size || 'A5',
+                size: this._str(p.size) || 'A5',
                 rating: p.rating === 'R18' ? 'R18' : 'all',
                 tags: Array.isArray(p.tags) ? p.tags.slice(0, 5) : [],
-                sampleText: p.sampleText || '',
-                sampleTextTl: p.sampleTextTl || null,
+                characters: this._parseChars(p.characters),
+                sampleText: this._str(p.sampleText),
+                sampleTextTl: this._str(p.sampleTextTl) || null,
                 isNew: true,
                 status: 'preorder',
                 statusPlotId: null,
                 eventId: eventId,
                 pixivNovelId: null,
                 createdAt: Date.now()
-            });
-            count++;
+            };
+            m.products.push(product);
+            added.push(product);
         });
+        const count = added.length;
 
-        if (count > 0) {
-            Utils.saveData();
-            if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-                // title/summary は中性表現に — 即売会名・新刊タイトルを事件流に出さない（announced 阶段での泄漏防止）
-                Utils.emitEvent('doujin_published', 'melonbooks', { title: `新刊${count}冊入荷`, summary: `${count}冊の新刊が登場` });
-            }
-            Utils.showToast(I18n.t('t.melon_event_newbooks_done', { n: count }));
-            // refresh event page to show products
-            if (AppState.currentScreen === 'melonbooks-event') this.renderEventPage();
-            // 非同期で表紙画像を生成（通常の新刊生成と同じ流程、_generateProducts と同型）
-            this._generateProductCovers(m.products.slice(-count));
+        if (count === 0) {
+            Utils.showToast(I18n.t('t.melon_product_no_match', 'サークル名の一致に失敗し、商品を生成できませんでした'));
+            return;
         }
+
+        // 告知段階では「新刊入荷」の動向を出さない（まだ予約受付中）。開催中に進んだ時に _advanceEventPhase が発射する
+        Utils.saveData();
+        Utils.showToast(I18n.t('t.melon_event_newbooks_done', { n: count }));
+        // refresh event page to show products
+        if (AppState.currentScreen === 'melonbooks-event') this.renderEventPage();
+        // 非同期で表紙画像を生成（通常の新刊生成と同じ流程、_generateProducts と同型）
+        this._generateProductCovers(added);
     },
 
     // ===== AI生成: 特集 =====
@@ -1065,9 +1257,19 @@ ${circleInfo.join('\n')}
             return;
         }
 
+        // スタッフが推薦文を書けるよう、あらすじ・年齢区分・ページ数も渡す
         const productList = products.map(p => {
             const circle = this._getCircle(p.circleId);
-            return `ID:${p.id} | 「${p.title}」(${this._PRODUCT_TYPES_JA[p.type] || p.type}) by ${circle ? circle.name : '?'} | タグ: ${(p.tags || []).join(',')}`;
+            const bits = [
+                `ID:${p.id}`,
+                `「${p.title}」(${this._PRODUCT_TYPES_JA[p.type] || p.type}) by ${circle ? circle.name : '?'}`,
+                p.rating === 'R18' ? 'R18' : '全年齢'
+            ];
+            if (p.pageCount) bits.push(`${p.pageCount}p`);
+            bits.push(`タグ: ${(p.tags || []).join(',')}`);
+            if (this._parseChars(p.characters).length) bits.push(`キャラクター: ${this._parseChars(p.characters).join('、')}`);
+            if (p.sampleText) bits.push(`あらすじ: ${this._clip(p.sampleText, 80)}`);
+            return bits.join(' | ');
         }).join('\n');
 
         const existingFeatures = (m.features || []).map(f => f.title).join('、');
@@ -1084,7 +1286,7 @@ ${existingFeatures || '（なし）'}
 ## 出力形式（厳守）
 以下のJSONオブジェクトのみを出力すること。
 {
-  "title": "特集タイトル（例：「○○CPセレクション」「バトル系同人誌特集」「注目の新人サークル」）",
+  "title": "特集タイトル",
   "description": "特集紹介文（80〜150字、スタッフ目線の推薦文）",
   "selectedProducts": [
     {
@@ -1096,8 +1298,8 @@ ${existingFeatures || '（なし）'}
 
 ## ルール
 - 3〜6商品を選んでテーマを統一すること
-- CP特集、ジャンル特集、新人サークル特集、季節特集など、バリエーション豊かに
 - コメントは書店スタッフPOPのような親しみやすいトーンで
+- 紹介文とコメントは商品リストに書かれている内容をもとに書き、あらすじに無い中身を作らないこと
 - 既存特集と被らないテーマにすること`;
 
         const messages = [{ role: 'user', content: '特集ページを生成してください。' }];
@@ -1111,20 +1313,25 @@ ${existingFeatures || '（なし）'}
             throw new Error('特集データの解析に失敗しました');
         }
 
-        // productId → comment マッピング
+        // productId → comment マッピング（店にある商品だけ・重複は1つに）
         const comments = {};
         const productIds = [];
-        (parsed.selectedProducts || []).forEach(sp => {
-            if (sp.productId && products.find(p => p.id === sp.productId)) {
-                productIds.push(sp.productId);
-                comments[sp.productId] = sp.comment || '';
+        (Array.isArray(parsed && parsed.selectedProducts) ? parsed.selectedProducts : []).forEach(sp => {
+            const pid = sp && this._str(sp.productId).replace(/^ID:/i, '');
+            if (pid && !productIds.includes(pid) && products.find(p => p.id === pid)) {
+                productIds.push(pid);
+                comments[pid] = this._str(sp.comment);
             }
         });
+        // 1冊も特定できなかった特集は保存しない（中身の無い特集がバナー枠を取らないように）
+        if (productIds.length === 0) {
+            throw new Error('特集に載せる商品を特定できませんでした');
+        }
 
         const feature = {
             id: Utils.generateId(),
-            title: parsed.title || '特集',
-            description: parsed.description || '',
+            title: this._str(parsed.title) || '特集',
+            description: this._str(parsed.description),
             productIds,
             comments,
             createdAt: Date.now()
@@ -1167,7 +1374,7 @@ ${existingFeatures || '（なし）'}
             const comment = (f.comments || {})[p.id] || '';
             return `
             <div class="melon-feature-item" onclick="Melonbooks.openProduct('${p.id}')">
-                <div class="melon-feature-item-cover">${this._coverPlaceholder(p, 'mini')}</div>
+                <div class="melon-feature-item-cover">${this._miniCover(p)}</div>
                 <div class="melon-feature-item-info">
                     <div class="melon-feature-item-title">${this._escHtml(p.title)}</div>
                     <div class="melon-feature-item-circle">${this._escHtml(circle ? circle.name : '')}</div>
@@ -1176,6 +1383,7 @@ ${existingFeatures || '（なし）'}
                 </div>
             </div>`;
         }).join('')}`;
+        this._loadGeneratedCovers(content);
     },
 
     deleteFeature(id) {
@@ -1192,7 +1400,8 @@ ${existingFeatures || '（なし）'}
     async _generateRankings() {
         Utils.showToast(I18n.t('t.melon_ranking_generating', 'ランキング生成中...'));
         const m = this._ensureData();
-        const products = m.products || [];
+        // まだ売っていない本（告知・予約受付中）は売上ランキングに入れない
+        const products = (m.products || []).filter(p => p.status !== 'upcoming' && p.status !== 'preorder');
 
         if (products.length < 3) {
             Utils.showToast(I18n.t('t.melon_ranking_need_3', 'ランキング生成には3商品以上必要です'));
@@ -1201,15 +1410,40 @@ ${existingFeatures || '（なし）'}
 
         const productList = products.map(p => {
             const circle = this._getCircle(p.circleId);
-            return `ID:${p.id} | 「${p.title}」(${this._PRODUCT_TYPES_JA[p.type] || p.type}) by ${circle ? circle.name : '?'} | ${p.price} | タグ: ${(p.tags || []).join(',')}`;
+            const bits = [
+                `ID:${p.id}`,
+                `「${p.title}」(${this._PRODUCT_TYPES_JA[p.type] || p.type}) by ${circle ? circle.name : '?'}`,
+                `${p.price}`,
+                this._STATUS_JA[p.status || 'on_sale'] || this._STATUS_JA.on_sale,
+                `タグ: ${(p.tags || []).join(',')}`
+            ];
+            if (this._parseChars(p.characters).length) bits.push(`キャラクター: ${this._parseChars(p.characters).join('、')}`);
+            if (p.sampleText) bits.push(`あらすじ: ${this._clip(p.sampleText, 60)}`);
+            return bits.join(' | ');
         }).join('\n');
 
+        // 前回のランキング（続きの週として作れるように、題と順位だけ渡す）
+        const prev = (m.rankings || []).slice(-1)[0];
+        const prevLines = prev ? (prev.items || []).map((it, i) => {
+            const p = (m.products || []).find(x => x.id === it.productId);
+            const title = p ? p.title : this._str(it.title);
+            return title ? `${i + 1}位「${title}」` : null;
+        }).filter(Boolean) : [];
+        const prevSection = prevLines.length > 0 ? `
+## 前回のランキング（${prev.title || '週間ランキング'}）
+${prevLines.join('\n')}
+` : '';
+        const prevRule = prevLines.length > 0 ? `
+- 前回のランキングの続きの週として作ること` : '';
+        const maxItems = Math.min(10, products.length);
+        const range = maxItems > 3 ? `3〜${maxItems}作品` : '3作品';
+
         const systemPrompt = `あなたは同人ショップ「メロンブックス」の週間ランキングを作成するAIです。
-以下の商品リストから、売上ランキングTOP5〜10を選び、各商品に一行コメントを付けてください。
+以下の商品リストから売上ランキングを作り、各商品に一行コメントを付けてください。
 
 ## 商品リスト
 ${productList}
-
+${prevSection}
 ## 出力形式（厳守）
 以下のJSONオブジェクトのみを出力すること。
 {
@@ -1225,9 +1459,8 @@ ${productList}
 
 ## ルール
 - 上位ほど話題性・テーマの新鮮さを考慮すること
-- コメントはメロンブックスの店員ポップのような親しみやすいトーンで
-- 全ての商品を入れる必要はない（5〜10作品）
-- 同じサークルが連続しすぎないよう適度にバラけさせること`;
+- コメントはメロンブックスの店員ポップのような親しみやすいトーンで。あらすじに無い中身を作らないこと
+- 載せるのは${range}（全ての商品を入れる必要はない）${prevRule}`;
 
         const messages = [{ role: 'user', content: '週間ランキングを生成してください。' }];
         const response = await Utils.callChatAPI(messages, systemPrompt);
@@ -1240,10 +1473,22 @@ ${productList}
             throw new Error('ランキングデータの解析に失敗しました');
         }
 
+        // リストにある商品だけ・重複は1つに・題名は実際の商品名を使う
+        const items = [];
+        (Array.isArray(parsed && parsed.items) ? parsed.items : []).forEach(it => {
+            const pid = it && this._str(it.productId).replace(/^ID:/i, '');
+            const product = pid ? products.find(p => p.id === pid) : null;
+            if (!product || items.some(x => x.productId === product.id)) return;
+            items.push({ productId: product.id, title: product.title, comment: this._str(it.comment) });
+        });
+        if (items.length === 0) {
+            throw new Error('ランキングに載せる商品を特定できませんでした');
+        }
+
         const ranking = {
             id: Utils.generateId(),
-            title: parsed.title || '週間ランキング',
-            items: Array.isArray(parsed.items) ? parsed.items : [],
+            title: this._str(parsed.title) || '週間ランキング',
+            items,
             createdAt: Date.now()
         };
         m.rankings.push(ranking);
@@ -1281,6 +1526,11 @@ ${productList}
         }
         // カート内の亡霊項目も削除（残ると削除も表示もできない不可視カートアイテムになる）
         m.cart = (m.cart || []).filter(c => c.productId !== id);
+        // 各期のランキングからもこの本の行を外す（残るとタップできない行になる）
+        (m.rankings || []).forEach(r => { r.items = (r.items || []).filter(it => it.productId !== id); });
+        // 書籍化で結ばれていた Pixiv 連載側の紐付けも外す
+        const _novels = (AppState.data.pixivData && AppState.data.pixivData.novels) || [];
+        _novels.forEach(n => { if (n && n.melonbooksProductId === id) n.melonbooksProductId = null; });
         Utils.saveData();
         this._updateCartBadge();
         Utils.showToast(I18n.t('t.melon_product_deleted', '商品を削除しました'));
@@ -1296,6 +1546,8 @@ ${productList}
         (m.products || []).forEach(p => { if (p.circleId === id) p.circleId = null; });
         // イベント参加リストから除去
         (m.events || []).forEach(e => { e.circleIds = (e.circleIds || []).filter(cid => cid !== id); });
+        // SNS の同人作家との紐付けを外す（その人はまた別のサークルを持てる）
+        this._fanFriends().forEach(f => { if (f && f.melonbooksCircleId === id) f.melonbooksCircleId = null; });
         Utils.saveData();
         Utils.showToast(I18n.t('t.melon_circle_deleted', 'サークルを削除しました'));
         Navigation.goTo('melonbooks');
@@ -1306,8 +1558,14 @@ ${productList}
         const target = (m.events || []).find(e => e.id === id);
         if (!confirm(I18n.t('melon.confirm_delete_event', { name: target ? (target.name || '') : '' }))) return;
         m.events = (m.events || []).filter(e => e.id !== id);
-        // 関連商品のeventIdをnullに
-        (m.products || []).forEach(p => { if (p.eventId === id) p.eventId = null; });
+        // 関連商品のeventIdをnullに。まだ予約受付中の本は販売中にする（即売会が無くなると自動では進まなくなるため）
+        (m.products || []).forEach(p => {
+            if (p.eventId !== id) return;
+            p.eventId = null;
+            if (p.status === 'preorder') p.status = 'on_sale';
+        });
+        // 近期动向に残っているこの即売会の記録も消す（他の板块が、もう無い即売会の話をしないように）
+        this._removeEventNews(target || { id });
         Utils.saveData();
         Utils.showToast(I18n.t('t.melon_event_deleted', 'イベントを削除しました'));
         Navigation.goTo('melonbooks');
@@ -1475,6 +1733,11 @@ ${productList}
         const p = (m.products || []).find(x => x.id === productId);
         if (!p) return;
 
+        // 次の話で進む先があるのは「告知」「予約受付中」だけ。それ以外は紐付けない（何も起きない予約を残さない）
+        if (p.status !== 'upcoming' && p.status !== 'preorder') {
+            Utils.showToast(I18n.t('t.melon_status_no_next', 'この状態から自動で進む先はありません（「状態変更」で手動で切り替えられます）'), 3500);
+            return;
+        }
         // 标记：下次 plotProgress 新增时触发
         p.statusPlotId = '__next__';
         Utils.saveData();
@@ -1530,8 +1793,20 @@ ${productList}
                 title: ev.name,
                 summary: `${this._EVENT_TYPES_JA[ev.type] || ''}・${(ev.circleIds || []).length}サークル参加`,
                 phase: 'preopen',
-                venue: ev.venue || ''
+                venue: ev.venue || '',
+                eventId: ev.id
             });
+        }
+        // 副作用①'：open に進んだ時、この即売会の新刊（予約受付中）を販売中にし、ここで初めて「新刊」の動向を出す
+        if (ev.phase === 'open') {
+            const m = this._ensureData();
+            let n = 0;
+            (m.products || []).forEach(p => {
+                if (p.eventId === ev.id && p.status === 'preorder') { p.status = 'on_sale'; n++; }
+            });
+            if (n > 0 && typeof Utils !== 'undefined' && Utils.emitEvent) {
+                Utils.emitEvent('doujin_published', 'melonbooks', { title: `新刊${n}冊頒布開始`, summary: ev.name, eventId: ev.id });
+            }
         }
         // 副作用②：closed に進んだ時に closedAtPlotCount を記録（終了余韻ウィンドウ判定用）
         if (ev.phase === 'closed') {
@@ -1576,6 +1851,36 @@ ${productList}
 
     // 展会话题闸门：论坛/推特据此判断「现在能不能聊同人即売会、能聊什么」
     // 返回 { open:bool, stage:'preopen'|'open'|'closed'|null, events:[], topics:[] }
+    // 話題の窓に入っている即売会（開催間近・開催中・終了直後）
+    _eventsInTopicWindow() {
+        const m = this._ensureData();
+        const plotLen = (((AppState.data.broadcast && AppState.data.broadcast.plotProgress) || []).length);
+        return (m.events || []).filter(ev => {
+            const phase = ev.phase || 'announced';
+            if (phase === 'preopen' || phase === 'open') return true;
+            return phase === 'closed' && typeof ev.closedAtPlotCount === 'number' && (plotLen - ev.closedAtPlotCount) < 1;
+        });
+    },
+    // 近期动向の1件を他の板块に見せてよいか：即売会に紐づく動向は、その即売会が話題の窓にある間だけ
+    // （闸門が「即売会は存在しない」と言っているのに、動向に展会名が残るのを防ぐ）。Utils.getEventContextPrompt から呼ばれる
+    isEventNewsVisible(e) {
+        if (!e) return false;
+        const d = e.data || {};
+        if (e.type !== 'doujin_event' && !d.eventId) return true;
+        const live = this._eventsInTopicWindow();
+        if (d.eventId) return live.some(ev => ev.id === d.eventId);
+        return live.some(ev => ev.name === d.title);   // eventId の無い旧記録は名前で照合
+    },
+    // 即売会を消す時、近期动向に残るその即売会の記録も消す
+    _removeEventNews(ev) {
+        if (!ev || !Array.isArray(AppState.data.recentEvents)) return;
+        AppState.data.recentEvents = AppState.data.recentEvents.filter(e => {
+            const d = (e && e.data) || {};
+            if (d.eventId) return d.eventId !== ev.id;
+            return !(e && e.type === 'doujin_event' && ev.name && d.title === ev.name);
+        });
+    },
+
     getEventTopicGate() {
         const m = this._ensureData();
         const plotLen = (((AppState.data.broadcast && AppState.data.broadcast.plotProgress) || []).length);
@@ -1610,7 +1915,8 @@ ${productList}
         return {
             open: true,
             stage,
-            events: inWindow.map(ev => ({ name: ev.name, type: ev.type, venue: ev.venue || '', phase: ev.phase })),
+            // 採用した档期にある即売会だけを返す（終了直後のものを「開催間近」として並べない）
+            events: inWindow.filter(ev => ev.phase === stage).map(ev => ({ name: ev.name, type: ev.type, venue: ev.venue || '', phase: ev.phase })),
             topics: TOPICS[stage] || []
         };
     },
@@ -1654,7 +1960,9 @@ ${productList}
         // 预存外貌 tag の角色条目（title 精确匹配）は除外 —— 外貌は代码层で拼接、省 token
         const storedChars = PixivIllust.getStoredCharTags();
         const storedNames = storedChars.map(c => c.name);
-        const searchText = `${product.title} ${product.sampleText || ''} ${tags}`;
+        // 表紙に描く人物（商品のキャラクター欄。無ければ CP の二人。どちらも無ければ空＝従来通り文面だけで決まる）
+        const coverChars = this._coverChars(product);
+        const searchText = `${product.title} ${product.sampleText || ''} ${tags}${coverChars.length ? ' ' + coverChars.join(' ') : ''}`;
         const wbIds = Utils.getActiveWorldBookIds();
         let charAppearance = '';
         wbIds.forEach(wbId => {
@@ -1682,10 +1990,11 @@ When the cover has MULTIPLE characters, you MUST output in this structured forma
 [CHAR1] first character's appearance tags (hair, eyes, clothing, gender tag)
 [CHAR2] second character's appearance tags
 
-When the cover has only ONE character, output flat tags (no [SCENE]/[CHAR] markers).
+When the cover has only ONE character, output flat tags (no [SCENE]/[CHAR] markers). If a FIXED-APPEARANCE CHARACTERS section appears at the end of these instructions, its rules take priority over this for the characters it lists.
 
 Rules:
 - This is a BOOK COVER illustration — include cover_page tag in [SCENE]
+- Compose it as the kind of cover that this Type of doujin product actually carries when sold at a doujin shop
 - Each [CHAR] section MUST include the character's gender tag (1girl or 1boy) as the FIRST tag
 - Extract character appearance from the provided character info — STRICTLY separate each character's attributes
 - For well-known anime/manga/game characters, include their name tag: character_name (series_name)
@@ -1694,13 +2003,15 @@ Rules:
 - Include quality tags: masterpiece, best quality, amazing quality
 - IMPORTANT: If characters are mentioned in the synopsis or character database, they MUST appear prominently in the illustration — never generate background-only/scenery-only images when characters are referenced
 - Do NOT include negative prompt tags
-- Keep each section under 40 words${PixivIllust.fixedCharPromptSection(storedChars)}`;
+- Keep each section under 40 words${coverChars.length ? `
+- The people on the cover are the ones listed under Characters. A narrator or viewpoint character in the synopsis does not become a cover subject because of that` : ''}${PixivIllust.fixedCharPromptSection(storedChars)}`;
 
         const userMsg = `Doujinshi info:
 Title: ${product.title}
-Type: ${product.type} (${product.type === 'novel' ? '小説' : product.type === 'manga' ? '漫画' : product.type})
+Type: ${product.type} (${this._PRODUCT_TYPES_JA[product.type] || product.type})
 Circle: ${circle?.name || 'unknown'}
-Tags: ${tags}
+Tags: ${tags}${coverChars.length ? `
+Characters: ${coverChars.join(', ')}` : ''}
 Synopsis: ${product.sampleText || '(none)'}
 ${charAppearance ? `\nCharacter appearance database:\n${charAppearance}` : ''}
 
@@ -1715,6 +2026,33 @@ Generate cover illustration tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple
             console.error('[Melonbooks ImageGen] Prompt build failed:', e);
             return null;
         }
+    },
+
+    // ===== 表紙の画風（v2.301.0）=====
+    // 画風プール（設定 → 生図）が空なら null ＝ 今まで通り生図設定のデフォルト。
+    // サークル主が SNS の同人作家なら、その人のツイート画像と同じ決め方（Twitter._artStyleFor：指定／固定／「公式の画風」も含む）。
+    // それ以外のサークルは、初回にサークル id から1件決めて circle.artStyleId に記録し、プールにその画風がある限り変えない。
+    _coverStyleFor(product) {
+        const pool = (AppState.data.artStylePool || []).filter(s => s && s.id && (s.prompt || '').trim());
+        if (!pool.length) return null;
+        const circle = product ? this._getCircle(product.circleId) : null;
+        if (!circle) return null;
+        if (circle.twitterHandle && typeof Twitter !== 'undefined' && Twitter._artStyleFor) {
+            const fan = this._fanFriends().find(f => f && this._normHandle(f.handle) === this._normHandle(circle.twitterHandle));
+            const before = fan ? fan.artStyleId : undefined;
+            const style = Twitter._artStyleFor({ source: 'fan', authorHandle: circle.twitterHandle });
+            if (fan && fan.artStyleId !== before) Utils.saveData();   // _artStyleFor がフォロー中の絵師に画風を固定した
+            return style || null;
+        }
+        const kept = circle.artStyleId ? pool.find(s => s.id === circle.artStyleId) : null;
+        if (kept) return kept;
+        const key = String(circle.id || circle.name || '');
+        let x = 0;
+        for (let i = 0; i < key.length; i++) x = (x * 31 + key.charCodeAt(i)) >>> 0;
+        const picked = pool[x % pool.length];
+        circle.artStyleId = picked.id;
+        Utils.saveData();
+        return picked;
     },
 
     // 非同期で表紙画像を生成
@@ -1740,9 +2078,11 @@ Generate cover illustration tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple
                 const prompt = await this._buildCoverPrompt(product);
                 if (!prompt) continue;
 
+                const artStyle = this._coverStyleFor(product);
                 const blobs = await PixivIllust.dispatchGenerate({
                     positivePrompt: prompt.positive, negativePrompt: prompt.negative,
-                    size: imgSize, count: 1, config, charCaptions: prompt.charCaptions, moduleKey: 'melonbooks'
+                    size: imgSize, count: 1, config, charCaptions: prompt.charCaptions, moduleKey: 'melonbooks',
+                    styleOverride: artStyle ? artStyle.prompt : undefined
                 });
 
                 if (blobs && blobs.length > 0) {

@@ -288,22 +288,13 @@ const LineVoice = {
         return `
 
 [Voice Message Protocol]
-You CAN send voice messages when it feels natural. Output them as a standalone JSON line:
+You can send a voice message when saying something aloud suits the moment better than typing it. Output it as a standalone JSON line:
 {"type":"voice_message","content":"ここに話す内容"}
 
-Use voice for:
-- Greetings, casual reactions ("おはよう！" "ほんと！？" "ただいま〜")
-- Emotional moments (laughter, surprise, sleepy voice)
-- Things you'd naturally *say* out loud rather than type
-
-Use text (no JSON wrapper) for:
-- Long explanations, lists, links, URLs
-- Texting-style casual banter (lol, kwsk, etc.)
-
-Rules:
-- Voice content must be naturally spoken, no brackets/parens/action descriptions (those won't be read aloud)
-- Mix freely: some text lines, some voice lines in one reply
+- Text is the default; voice is occasional
+- Voice content is what you would actually say aloud, in the language you are replying in. No brackets, parentheses or action descriptions (those won't be read aloud)
+- Text lines and voice lines can be mixed in one reply
 - Don't announce that you're sending voice, just do it
-- Output JSON line alone, no explanations around it`;
+- Put the JSON line alone on its own line, no explanations around it`;
     }
 };

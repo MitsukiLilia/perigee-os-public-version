@@ -218,6 +218,7 @@
 }
 .wb-topic-link {
     color: #ff8200;
+    cursor: pointer;
 }
 .wb-mention {
     color: #2196f3;
@@ -1446,6 +1447,13 @@
 .wb-personal-feed {
     background: #fff;
 }
+.wb-personal-search-bar {
+    color: #ff8200;
+    cursor: pointer;
+}
+.wb-like-item {
+    cursor: pointer;
+}
 
 /* ========== 编辑个人资料 modal（IMG_1588 风格）========== */
 .wb-edit-profile-body {
@@ -2004,3 +2012,108 @@
     color: #b0b0b6;
 }
 .wb-dark .wb-detail-more-btn:hover, .wb-dark .wb-detail-more-btn:active { background: #222; }
+
+/* ========== 占位按钮做成真的（微博）========== */
+/* 首页空状态提示条、发现页快捷入口（榜单 / 超话社区）、名册 NPC 的头像和名字 */
+.wb-home-empty-link,
+.wb-quick-link,
+.wb-npc-link {
+    cursor: pointer;
+}
+/* 编辑资料「注册时间」：纯展示、不可点 */
+.wb-edit-row-static {
+    cursor: default;
+}
+.wb-edit-row-static:active {
+    background: #fff;
+}
+.wb-dark .wb-edit-row-static:active { background: #1f1f1f; }
+
+/* 评论点赞 */
+.wb-comment-like-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: none;
+    border: none;
+    padding: 2px 4px;
+    color: #aaa;
+    font-size: 12px;
+    cursor: pointer;
+}
+.wb-comment-like-btn.wb-comment-liked {
+    color: #ff6b9d;
+}
+.wb-dark .wb-comment-like-btn { color: #777; }
+.wb-dark .wb-comment-like-btn.wb-comment-liked { color: #ff7799; }
+
+/* 详情页底部写评论（沿用私信输入栏的样式） */
+.wb-detail-comment-bar .wb-dm-thread-send:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* 发微博页：转发时显示被转的那条 */
+.wb-comp-repost-preview {
+    margin: 4px 0 8px;
+}
+.wb-comp-repost-preview .wb-repost-quote {
+    margin-top: 0;
+}
+.wb-dark .wb-comp-repost-preview .wb-repost-quote {
+    background: #1f1f1f;
+    border-left-color: #444;
+    color: #b0b0b6;
+}
+
+/* NPC 主页：横幅用纯色；关注按钮 */
+.wb-npc-banner {
+    background-image: none;
+}
+.wb-npc-follow-btn {
+    background: #ff8200;
+    color: #fff;
+    border: 1px solid #ff8200;
+    padding: 6px 16px;
+    border-radius: 16px;
+    font-size: 13px;
+    cursor: pointer;
+}
+.wb-npc-follow-btn.followed {
+    background: #fff;
+    color: #888;
+    border-color: #ddd;
+}
+/* 深色模式下头像那一栏（.wb-personal-info）仍是白底，按钮沿用浅色样式即可看清 */
+
+/* 浏览记录 */
+.wb-history-body {
+    padding: 0;
+    background: #f5f5f5;
+}
+
+/* 深色模式补全：帖子卡片、转发引用、个人主页头部（原先只有 .wb-card 有深色） */
+.wb-modal-body-gray { background: #f5f5f5; }
+.wb-dark .wb-modal-body-gray { background: #121212; }
+.wb-dark .wb-post-card { background: #1f1f1f; border-bottom-color: #121212; }
+.wb-dark .wb-post-name { color: #e0e0e0; }
+.wb-dark .wb-post-sub { color: #888; }
+.wb-dark .wb-post-body { color: #d0d0d0; }
+.wb-dark .wb-post-actions { border-top-color: #2a2a2a; }
+.wb-dark .wb-repost-quote { background: #2a2a2a; border-left-color: #444; color: #b0b0b6; }
+.wb-dark .wb-profile-head,
+.wb-dark .wb-profile-actions,
+.wb-dark .wb-profile-posts-header { background: #1f1f1f; border-color: #2a2a2a; }
+.wb-dark .wb-profile-name { color: #e0e0e0; }
+.wb-dark .wb-profile-bio { color: #888; }
+.wb-dark .wb-profile-stats { color: #aaa; }
+.wb-dark .wb-btn-row { color: #d0d0d0; }
+.wb-dark .wb-btn-row:active { background: #2a2a2a; }
+.wb-dark .wb-img-placeholder { background: #3a2a1a; }
+/* 没有转发链时，原博是引用框第一行：去掉分隔虚线和上方留白 */
+.wb-repost-quote > .wb-repost-origin:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+/* 个人主页 / NPC 主页头部的深色 */
+.wb-dark .wb-personal-info { background: #1f1f1f; }
+.wb-dark .wb-personal-avatar { border-color: #1f1f1f; }
+.wb-dark .wb-personal-body { border-bottom-color: #121212; }
+.wb-dark .wb-npc-follow-btn.followed { background: transparent; border-color: #444; color: #aaa; }

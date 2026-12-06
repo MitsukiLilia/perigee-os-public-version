@@ -191,6 +191,16 @@ Object.assign(Niconico, {
                             </select>
                         </div>
 
+                        <!-- 分镜写法（v2.303.0）：AIにおまかせ が書く絵コンテを、どの動画モデル向けの書式にするか。
+                             既定は渠道に連動（_pvOnModelChange で minimax → H3、他 → Seedance）、手で変えたら次のモデル切替まではそのまま -->
+                        <div class="nico-pv-field">
+                            <label class="nico-pv-label">${I18n.t('nico.pv_board_style_label', '絵コンテの書き方')}</label>
+                            <select id="nicoPvBoardStyle" class="nico-pv-select">
+                                <option value="seedance">${I18n.t('nico.pv_board_style_seedance', 'Seedance 向け')}</option>
+                                <option value="h3">${I18n.t('nico.pv_board_style_h3', 'MiniMax H3 向け（英語）')}</option>
+                            </select>
+                        </div>
+
                         <!-- AIにおまかせ：クリックでまず内联浮层（そのまま生成／推敲つき生成）を出す。既存の npc-role-dropdown と同じ
                              姿勢（position:relative の wrap + 外部クリックで閉じる） -->
                         <div class="nico-pv-ai-wrap" id="nicoPvAiWrap">
@@ -336,6 +346,10 @@ Object.assign(Niconico, {
         if (!modelSel) return;
         const model = this._pvModelInfo(modelSel.value);
         const provider = (VideoGen.config().provider) || 'ark';
+
+        // 分镜写法跟着渠道走（v2.303.0）：切模型时重新按渠道给默认值，用户之后手改以手改为准
+        const boardSel = document.getElementById('nicoPvBoardStyle');
+        if (boardSel) boardSel.value = (provider === 'minimax') ? 'h3' : 'seedance';
 
         const resSel = document.getElementById('nicoPvResolution');
         if (resSel) {

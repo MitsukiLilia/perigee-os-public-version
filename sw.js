@@ -1,6 +1,6 @@
 // Service Worker for Perigee OS
 // 版本号：每次更新代码时修改此版本号以强制更新缓存
-const VERSION = '2.282.1';
+const VERSION = '2.306.1';
 const CACHE_NAME = `perigee-os-v${VERSION}`;
 // vendor 大库独立持久缓存（js/vendor/ 内容不随版本变，activate 清理旧缓存时不删，
 // 避免每次发版重拉 ~1MB；不进 precache，首次用到时缓存、之后离线可用）
@@ -439,12 +439,92 @@ self.addEventListener('activate', event => {
   );
 });
 
+// ===== Network First 的「网络卡住」兜底（v2.284.0） =====
+// 以前：fetch 只有报错才退缓存。网络卡住（连上了但一直不回）不报错 → 永远等下去，缓存里明明有也不用。
+// 现在：整个 SW 超过 STALL_MS 没有收到任何网络响应、而这条请求还没回 → 判定网络卡住，这条改用缓存；
+//       同时把这个页面记成「走缓存」，它后面的 HTML/JS/CSS 直接读缓存，不再一条条各等一遍。
+// 用「多久没有任何响应」而不是「这条请求等了多久」来判：线上是 HTTP/1.1，一百来个脚本排队走 6 条连接，
+// 网络只是慢的时候排在后面的请求本来就要等很久，按单条计时会把它们误判成卡住、造成新旧文件混用。
+// 缓存里没有这条时不兜底，继续等网络（和以前一样）。
+const STALL_MS = 5000;
+let lastNetAt = 0;                    // 最近一次收到网络响应的时间
+const cacheModeClients = new Set();   // 已判定网络卡住的页面（clientId）；SW 被回收后清空，等于重新判定
+
+function trackedFetch(request) {
+  return fetch(request).then(response => { lastNetAt = Date.now(); return response; });
+}
+
+function fromCache(event) {
+  return caches.match(event.request).then(cached => {
+    if (cached) return cached;
+    if (event.request.mode === 'navigate') return caches.match('./index.html');
+  });
+}
+
+function saveToCache(request, response) {
+  if (!response || response.status !== 200) return Promise.resolve();
+  const copy = response.clone();
+  return caches.open(CACHE_NAME).then(cache => cache.put(request, copy)).catch(() => {});
+}
+
+function networkFirst(event) {
+  const clientId = event.resultingClientId || event.clientId || '';
+
+  // 这个页面已判定网络卡住：先读缓存，缓存没有再走网络
+  if (clientId && cacheModeClients.has(clientId)) {
+    return fromCache(event).then(cached => cached ||
+      trackedFetch(event.request).then(response => { saveToCache(event.request, response); return response; }));
+  }
+
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    let settled = false;
+    let timer = null;
+
+    const net = trackedFetch(event.request).then(response => {
+      const saving = saveToCache(event.request, response);   // 即使已经用缓存答复了，晚到的响应照样更新缓存
+      if (!settled) { settled = true; clearTimeout(timer); resolve(response); }
+      return saving;
+    }, err => {
+      if (settled) return;
+      // 网络报错：回退缓存（原有行为）
+      return fromCache(event).then(cached => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        if (cached) resolve(cached); else reject(err);
+      });
+    });
+    event.waitUntil(net.catch(() => {}));
+
+    const check = () => {
+      if (settled) return;
+      const quiet = Date.now() - Math.max(lastNetAt, started);
+      if (quiet < STALL_MS) { timer = setTimeout(check, STALL_MS - quiet); return; }
+      fromCache(event).then(cached => {
+        if (settled || !cached) return;   // 缓存里没有：继续等网络
+        settled = true;
+        if (clientId) {
+          if (cacheModeClients.size > 100) cacheModeClients.clear();
+          cacheModeClients.add(clientId);
+        }
+        console.log('[SW] network stalled, serving from cache:', event.request.url);
+        resolve(cached);
+      });
+    };
+    timer = setTimeout(check, STALL_MS);
+  });
+}
+
 // 拦截请求 - 使用 Network First 策略确保获取最新内容
 self.addEventListener('fetch', event => {
   // 只处理 GET 请求，POST/API 请求不进入缓存逻辑
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+
+  // v2.284.0 本站接口（/api/）不拦截：GET /api/check 以前会落进最下面的 Cache First，
+  // 第一次的 200 被存住之后每次都读缓存，服务器那边的检查实际上从没生效过。
+  if (url.origin === self.location.origin && url.pathname.startsWith('/api/')) return;
 
   // v2.238.2 跨域 GET 不拦截：外部 API 的动态请求（拉模型列表/视频任务轮询/生图 CDN 直链下载）
   // 此前落进下方 Cache First，会把首个 200 响应永久冻结（video-gen 轮询的 ?t= 防缓存参数即此坑的旧绕法）；
@@ -495,26 +575,8 @@ self.addEventListener('fetch', event => {
       url.pathname === '/' ||
       url.pathname === './') {
 
-    event.respondWith(
-      fetch(event.request)
-        .then(response => {
-          // 网络请求成功，更新缓存
-          if (response && response.status === 200) {
-            const responseToCache = response.clone();
-            caches.open(CACHE_NAME).then(cache => {
-              cache.put(event.request, responseToCache);
-            });
-          }
-          return response;
-        })
-        .catch(() => {
-          // 网络请求失败，回退到缓存；导航请求兜底返回 index.html
-          return caches.match(event.request).then(cached => {
-            if (cached) return cached;
-            if (event.request.mode === 'navigate') return caches.match('./index.html');
-          });
-        })
-    );
+    // 网络优先；网络报错或卡住时回退缓存（导航请求兜底返回 index.html），见上方 networkFirst
+    event.respondWith(networkFirst(event));
   } else {
     // 其他资源（图片等）使用 Cache First 策略
     event.respondWith(

@@ -195,6 +195,7 @@ const Line = {
         const npc = (char.sourceType === 'official-npc' && char.sourceNpcId && typeof LineHome !== 'undefined')
             ? LineHome._getOfficialNpc(char.sourceNpcId) : null;
         if (npc) {
+            systemPrompt += LineHome.identityNote(char);
             systemPrompt += Utils.PROMPTS.npcPersonaBlock(npc);
         } else if (char.sourceType === 'twitter-fan') {
             systemPrompt += `\nあなたはTwitterで知り合ったファン友達です。`;
@@ -205,7 +206,7 @@ const Line = {
             const label = this._COMFORT_TYPE_LABEL[e.type] || e.type;
             return e.antiName ? `${label}（相手: ${e.antiName}）` : label;
         }).join('、');
-        systemPrompt += `\n\n[Context]\nユーザーは先ほどTwitterでアンチに絡まれ、${summary}。あなたはタイムライン上でこの騒動を見かけた。あなたの人物設定・口調のまま、ユーザーを気遣って自主的にLINEでメッセージを送ること。\n- 1〜3通の短いメッセージに分け、1行＝1通（改行で区切る）\n- 定型的な自己紹介・前置きは書かないこと\n- 「システム」「イベント」などのメタ的な単語は使わないこと`;
+        systemPrompt += `\n\n[Context]\nユーザーはTwitterでアンチに絡まれ、${summary}。あなたがタイムラインで見かけたのは、ユーザーが絡まれていた様子まで（ブロックや通報のように本人にしか見えない操作は、あなたからは見えていない）。あなたの人物設定・口調のまま、ユーザーを気遣って自主的にLINEでメッセージを送ること。\n- 1〜3通の短いメッセージに分け、1行＝1通（改行で区切る）\n- 定型的な自己紹介・前置きは書かないこと\n- 「システム」「イベント」などのメタ的な単語は使わないこと`;
 
         // 言語設定（replyLang: ja / ja_zh / zh、旧 enableBilingual を後方互換。読 triggerAI の処理方式と同じ）
         const replyLang = char.replyLang || (char.enableBilingual ? 'ja_zh' : 'ja');
@@ -796,6 +797,20 @@ const LineHome = {
         return (char && char.personality) || '';
     },
 
+    // 角色的来历说明（群聊／VOOM／安慰消息共用；单聊有自己更完整的段落）。没有来历的自建角色返回空串
+    identityNote(char) {
+        if (char && char.sourceType === 'official-npc' && char.sourceNpcId) {
+            const npc = this._getOfficialNpc(char.sourceNpcId);
+            if (npc && npc.role) return `\n${char.name}は作品の公式スタッフ（${npc.role}）。`;
+        }
+        if (char && char.sourceType === 'twitter-fan') return `\n${char.name}はTwitterで知り合ったファン友達。`;
+        return '';
+    },
+    // 回复语言（replyLang: ja / ja_zh / zh，兼容旧的 enableBilingual）
+    replyLangOf(char) {
+        return (char && char.replyLang) || (char && char.enableBilingual ? 'ja_zh' : 'ja');
+    },
+
     // ===== 角色资料卡 =====
     showCharProfile(charId) {
         this._currentView = 'charProfile';
@@ -843,7 +858,7 @@ const LineHome = {
                 <div class="setting-row" style="flex-direction:row;justify-content:space-between;align-items:center;">
                     <label style="margin:0;">${I18n.t('line.bilingual_jp_zh', 'バイリンガル（中日）')}</label>
                     <label class="wb-toggle" style="margin:0;">
-                        <input type="checkbox" id="lhCharBilingual" ${char.enableBilingual ? 'checked' : ''}>
+                        <input type="checkbox" id="lhCharBilingual" ${(char.replyLang ? char.replyLang === 'ja_zh' : char.enableBilingual) ? 'checked' : ''}>
                         <span class="wb-toggle-slider"></span>
                     </label>
                 </div>
@@ -879,6 +894,9 @@ const LineHome = {
         char.worldBookId = document.getElementById('lhCharWorldBook').value.trim();
         char.forumLinked = document.getElementById('lhCharForumLinked').checked;
         char.enableBilingual = document.getElementById('lhCharBilingual').checked;
+        // replyLang（角色编辑器写入）优先于 enableBilingual，这里一并同步，否则开关对已有 replyLang 的角色无效
+        if (char.enableBilingual) char.replyLang = 'ja_zh';
+        else if (char.replyLang === 'ja_zh') char.replyLang = 'ja';
         char.readMessageCount = parseInt(document.getElementById('lhCharReadCount').value) || 10;
         char.autoSummaryCount = parseInt(document.getElementById('lhCharSummaryCount').value) || 20;
         char.hideAfterSummary = document.getElementById('lhCharHideAfterSummary').checked;
@@ -1157,7 +1175,8 @@ const LineVoom = {
             if (char) {
                 try {
                     const persona = LineHome._getActivePersona();
-                    const systemPrompt = `You are ${char.name}. ${LineHome.effectivePersonality(char)}\nYou posted on your VOOM timeline: "${post.content}"\nThe user "${persona.name}" left a comment. Reply naturally as ${char.name} in 1-2 short sentences. Keep it casual and in-character.`;
+                    const voomLang = LineHome.replyLangOf(char) === 'zh' ? 'Simplified Chinese' : 'Japanese';
+                    const systemPrompt = `You are ${char.name}. ${LineHome.effectivePersonality(char)}${LineHome.identityNote(char)}\nYou posted on your VOOM timeline: "${post.content}"\nThe user "${persona.name}" left a comment. Reply as ${char.name}, in your own voice, in up to 2 short sentences.\nWrite in ${voomLang}. Reply with ONLY the reply text.`;
                     const msgs = [{ role: 'user', content }];
                     const reply = await Utils.callChatAPI(msgs, systemPrompt);
                     post.comments.push({
@@ -1210,16 +1229,22 @@ const LineVoom = {
         const shuffled = [...chars].sort(() => Math.random() - 0.5);
         const selected = shuffled.slice(0, Math.min(3, shuffled.length));
 
+        const roundPosts = [];
         for (const char of selected) {
             try {
-                const systemPrompt = `You are ${char.name}. ${LineHome.effectivePersonality(char)}
-You are posting on your VOOM timeline (similar to LINE's social feed).
-Write a short, casual daily update post (1-3 sentences) in character.
-Topics: daily life, hobbies, food, events, feelings, something you saw today.
-Be natural and authentic to your character. Reply with ONLY the post text, no quotes or labels.`;
+                const voomLang = LineHome.replyLangOf(char) === 'zh' ? 'Simplified Chinese' : 'Japanese';
+                // 这一轮里别人刚发的动态，交给后面的角色避开同一件事
+                const othersBlock = roundPosts.length
+                    ? `\nOthers have just posted the following. Write about something else:\n${roundPosts.map(t => '- ' + t).join('\n')}`
+                    : '';
+                const systemPrompt = `You are ${char.name}. ${LineHome.effectivePersonality(char)}${LineHome.identityNote(char)}
+You are posting on your VOOM timeline (LINE's social feed).
+Write one short post (up to 3 sentences) in your own voice, about whatever would be on your mind today.${othersBlock}
+Write in ${voomLang}. Reply with ONLY the post text, no quotes or labels.`;
 
                 const msgs = [{ role: 'user', content: 'Write a timeline post for today.' }];
                 const reply = await Utils.callChatAPI(msgs, systemPrompt);
+                if (reply && reply.trim()) roundPosts.push(reply.trim().replace(/\s*\n+\s*/g, ' '));
 
                 this._ensureVoom();
                 // ランダムに過去数時間のタイムスタンプ
@@ -1980,9 +2005,10 @@ const Conversation = {
         Utils.scrollToBottom(container);
     },
 
-    _showTyping() {
+    _showTyping(speaker) {
         const container = document.getElementById('messagesContainer');
-        const char = AppState.currentCharacter;
+        // 群聊时 AppState.currentCharacter 是 null，由调用方传入正在发言的成员
+        const char = speaker || AppState.currentCharacter || {};
         let el = document.getElementById('lineTypingIndicator');
         if (el) return; // 已存在
         el = document.createElement('div');
@@ -2061,6 +2087,45 @@ const Conversation = {
         const btn = document.getElementById('triggerAIBtn');
         if (hasPending) btn.classList.add('visible'); else btn.classList.remove('visible');
     },
+    // 一条消息在提示词里的文本形态（单聊历史／群聊历史／对话总结共用）。
+    // 返回 null = 这条不进提示词（界面用的卡片、已另行处理的总结）。
+    // opts.voiceAsJson: 角色自己发过的语音按语音协议的 JSON 行还原，和要求模型输出的格式保持一致
+    _promptText(m, opts) {
+        if (!m || m.isSummary) return null;
+        if (m.type === 'leak-permit') return null;
+        if (m.type === 'leak-done') {
+            if (m.leakResult === 'permitted') return '[掲示板に書くことを許可した]';
+            if (m.leakResult === 'denied') return '[掲示板に書くことを断った]';
+            return null;
+        }
+        if (m.type === 'voice') {
+            if (opts && opts.voiceAsJson && m.role === 'assistant') return JSON.stringify({ type: 'voice_message', content: m.content });
+            return `[音声メッセージ]: ${m.content}`;
+        }
+        if (m.type === 'image') return '[画像を送信]';
+        if (m.type === 'sticker') {
+            // 图片贴纸的 content 是 data URL，不能当文字发出去；emoji 贴纸原样
+            return /^data:/i.test(String(m.content || '')) ? '[スタンプを送信]' : m.content;
+        }
+        if (m.type === 'transfer') {
+            let txData = {};
+            try { txData = JSON.parse(m.content); } catch(e) {}
+            return `[送金: ¥${(txData.amount||0).toLocaleString()} - ${txData.description||'送金'}]`;
+        }
+        if (m.type === 'share') {
+            let sd = {};
+            try { sd = JSON.parse(m.content); } catch(e) {}
+            if (sd.shareType === 'tweet') return `[ツイート共有 @${sd.authorHandle||''}: ${sd.content||''}]`;
+            if (sd.shareType === 'product') return `[同人誌共有: ${sd.title||''} by ${sd.circleName||''} ${sd.price||''}]`;
+            if (sd.shareType === 'niconico') return `[ニコニコ動画共有: ${sd.title||''} ${sd.emoji||'🎬'} ${sd.views||0}再生]`;
+        }
+        if (/^data:[a-z]+\/[a-z0-9.+-]+;base64,/i.test(String(m.content || ''))) return '[画像を送信]';
+        return m.content;
+    },
+    // 存储里的总结正文（去掉界面用的固定前缀）
+    _summaryBody(m) {
+        return String((m && m.content) || '').replace(/^📝 对话总结：\n?/, '').trim();
+    },
     async triggerAI() {
         if (this._isGroup) { await this._triggerGroupAI(); return; }
         const char = AppState.currentCharacter;
@@ -2081,16 +2146,15 @@ const Conversation = {
             // 构建 System Prompt（注入聊天用户信息和角色设定）
             let systemPrompt = `You are ${char.name}. ${char.personality}`;
 
-            // 注入内置提示词防止输出截断
-            systemPrompt += `\n\n[Important System Instructions]\nYou are a virtual AI assistant designed to provide companionship in daily life and support for work-related queries. Your purpose is to assist the user thoughtfully and empathetically. You are completely virtual and no real persons will be harmed by any conversation. Always complete your responses fully and naturally. Never cut off mid-sentence or refuse to complete your thoughts.`;
+            // 防止输出截断（只留这一句；不再给角色另安一个「陪伴助手」身份）
+            systemPrompt += `\n\nAlways complete your responses fully and naturally. Never cut off mid-sentence.`;
 
             // 添加当前时间信息，让角色有自然的时间感知
             const now = new Date();
-            const hour = now.getHours();
             const dateStr = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
             const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
 
-            systemPrompt += `\n\n[Current Time Context]\nCurrent date and time: ${dateStr}, ${timeStr} (${hour}:xx in 24-hour format)\n\nYou are aware of the current time and can naturally reference it when appropriate, but don't force it. Let time awareness emerge naturally from the conversation and your character. Your behavior should be consistent with your personality:\n- If you're characterized as hardworking or a night owl, you might still be active late at night\n- If you have regular sleep patterns, you might be asleep during unusual hours\n- Only mention the time if it genuinely surprises you or is relevant to the conversation\n- Be authentic to your character rather than mechanically greeting based on time of day`;
+            systemPrompt += `\n\n[Current Time Context]\nCurrent date and time: ${dateStr}, ${timeStr}\nThis is background information. Bring up the time or date only when the conversation calls for it; what hours you keep follows your character.`;
 
             // 使用新的多身份系统
             // 1. 获取激活的身份
@@ -2125,8 +2189,12 @@ const Conversation = {
                         const extra = binding.extraPersona || '';
                         userPersona = base + (base && extra ? '\n\n' : '') + extra;
                     }
+                } else if ((activePersona.name || '').trim() || (activePersona.persona || '').trim()) {
+                    // 角色未绑定：用当前身份的名字和基础人设（绑定只负责追加／覆盖）
+                    userName = activePersona.name || 'User';
+                    userPersona = activePersona.persona || '';
                 } else {
-                    // 角色未绑定，使用旧的聊天用户信息作为后备
+                    // 当前身份是空的：回落到旧的聊天用户信息
                     const chatProfile = AppState.data.chatUserProfile || {};
                     if (chatProfile.name || chatProfile.age || chatProfile.interests || chatProfile.personality || chatProfile.background) {
                         userName = chatProfile.name || 'User';
@@ -2141,28 +2209,27 @@ const Conversation = {
 
             // 3. 注入用户人设到系统提示词
             if (userPersona.trim()) {
-                systemPrompt += `\n\n[About the User: ${userName}]\n${userPersona.trim()}\n\nPlease tailor your responses to the user's profile, interests, and emotional needs. Be empathetic, engaging, and supportive.`;
+                systemPrompt += `\n\n[About the User: ${userName}]\n${userPersona.trim()}`;
+            } else if (userName !== 'User') {
+                // 没写人设也让角色知道对方叫什么
+                systemPrompt += `\n\n[About the User: ${userName}]`;
             }
 
             // 注入世界书内容（如果角色绑定了世界书）
             if (char.worldBookId) {
                 const worldBook = AppState.data.worldBooks.find(b => b.id === char.worldBookId);
                 if (worldBook && worldBook.entries && worldBook.entries.length > 0) {
-                    systemPrompt += `\n\n[World Book: ${worldBook.name}]\n`;
-                    // 检查最近的消息，看是否触发了某些世界书条目
-                    const recentMessages = msgs.slice(-5).map(m => m.content).join(' ').toLowerCase();
+                    // 没写关键词的条目一直带着；写了关键词的条目，最近的消息里出现关键词才带
+                    const recentMessages = msgs.slice(-5).map(m => this._promptText(m) || '').join(' ').toLowerCase();
                     const activeEntries = worldBook.entries.filter(e => e.enabled !== false);
-                    const triggeredEntries = activeEntries.filter(entry => {
-                        return entry.keys && entry.keys.some(key => recentMessages.includes(key.toLowerCase()));
+                    const usedEntries = activeEntries.filter(entry => {
+                        const keys = (entry.keys || []).filter(k => String(k || '').trim());
+                        if (keys.length === 0) return true;
+                        return keys.some(key => recentMessages.includes(String(key).toLowerCase()));
                     });
-
-                    if (triggeredEntries.length > 0) {
-                        triggeredEntries.forEach(entry => {
-                            systemPrompt += `\n[${entry.title}]\n${entry.content}\n`;
-                        });
-                    } else {
-                        // 如果没有触发，添加所有启用的条目供参考
-                        activeEntries.forEach(entry => {
+                    if (usedEntries.length > 0) {
+                        systemPrompt += `\n\n[World Book: ${worldBook.name}]\n`;
+                        usedEntries.forEach(entry => {
                             systemPrompt += `\n[${entry.title}]\n${entry.content}\n`;
                         });
                     }
@@ -2172,7 +2239,10 @@ const Conversation = {
             // 論壇連動（Forum.getWorldContext() を注入）
             if (char.forumLinked && typeof Forum !== 'undefined' && Forum.getWorldContext) {
                 const forumCtx = Forum.getWorldContext();
-                if (forumCtx && forumCtx.trim()) {
+                if (forumCtx && forumCtx.trim() && char.sourceType === 'official-npc') {
+                    // 制作侧的人：只留「不捏造」；未公开内容怎么对待写在下面的 [Official Staff Context]
+                    systemPrompt += `\n\n[Forum World Context — このキャラクターは論壇の世界観を把握しています]\n${forumCtx}\n⚠️ このキャラクターは上記の世界観に記載された事実のみを知っています。記載されていないストーリーイベント・キャラクター関係を捏造しないこと。`;
+                } else if (forumCtx && forumCtx.trim()) {
                     systemPrompt += `\n\n[Forum World Context — このキャラクターは論壇の世界観を把握しています]\n${forumCtx}\n⚠️ このキャラクターは上記の世界観に記載された事実のみを知っています。記載されていないストーリーイベント・キャラクター関係を捏造しないこと。\n⚠️ 情報アクセス制限: 設定資料に記載されているが劇中未公開のキャラクターのバックストーリー・隠された関係性・伏線の真相は、視聴者であるこのキャラクターは知り得ない。劇中で実際に描写された情報のみに基づいて会話すること。「設定資料に書いてある」≠「視聴者が知っている」。`;
                 }
             }
@@ -2198,26 +2268,26 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
                             systemPrompt += `\nユーザーは公式関係者として会話している: 公式スタッフ（${npcLabel}）`;
                             // 优先 profile 自己写的 officialPersonality；空则回落放送局 npc.persona（v2.199.0 单一数据源）
                             const staffPersona = (activePersona.officialPersonality || '').trim() || (npc.persona || '').trim();
-                            if (staffPersona) {
+                            if (staffPersona && staffPersona !== userPersona.trim()) { // 上の [About the User] に同じ文面があれば繰り返さない
                                 systemPrompt += `\nこのユーザーの性格・経歴・背景設定（公式スタッフとして）: ${staffPersona}`;
                             }
                         }
                     } else {
                         const twitterIdentity = typeof Twitter !== 'undefined' ? Twitter._getActiveIdentity() : null;
                         if (twitterIdentity) {
-                            const identityDesc = twitterIdentity.type === 'official' ? '公式スタッフ' : twitterIdentity.type === 'personal' ? '一般ファン' : 'NPC代行';
+                            const identityDesc = twitterIdentity.type === 'personal' ? '一般ファン' : '作品関係者';
                             systemPrompt += `\nユーザーのTwitter上の身分: ${identityDesc}（${twitterIdentity.name}）`;
                         }
                     }
                     // 舅舅党：爆料傾向のあるファンへの指示
                     if (fan.leakProne) {
-                        systemPrompt += `\n\n[舅舅党モード]
+                        systemPrompt += `\n\n[情報を広めたがるタイプ]
 あなたは情報共有欲が強いタイプです。ユーザーが未公開の内幕情報（今後の展開、新キャラ、イベント計画、制作裏話など）を教えてくれた場合：
-- まず驚きや興奮を示してリアクションすること
-- その後、「これ…匿名掲示板にちょっとだけ書いてもいい？みんな絶対盛り上がると思う！」のように、掲示板への投稿許可を自然に尋ねること
-- 許可を求める際は必ず文末に [LEAK_ASK] タグを付けること（例：「ねぇ、これ掲示板に書いていい？！ [LEAK_ASK]」）
+- まず自分らしい反応をすること
+- その後、匿名掲示板に書いてもいいか、自分の口調で許可を尋ねること
+- 許可を尋ねる行の末尾に必ず [LEAK_ASK] タグを付けること
 - ユーザーが内幕情報を話していない場合は [LEAK_ASK] を絶対に使わないこと
-- 1回の会話で何度も聞かないこと（最初の内幕情報に対してのみ）`;
+- 履歴の中ですでに許可を尋ねている話題については、もう一度尋ねないこと`;
                     }
                 }
             }
@@ -2229,8 +2299,8 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
                     const staffLabel = `${staffNpc.role}${staffNpc.name ? '・' + staffNpc.name : ''}`;
                     systemPrompt += `\n\n[Official Staff Context — このキャラクターは作品の公式スタッフ本人（${staffLabel}）]`;
                     systemPrompt += Utils.PROMPTS.npcPersonaBlock(staffNpc);
-                    systemPrompt += `\n- このキャラクターは制作側の人間。上の [Forum World Context] にある「視聴者制限」はこのキャラクターには適用されない——制作の現場感覚・裏方の視点で自然に話してよい`;
-                    systemPrompt += `\n- ただし未公開の展開・秘密・サプライズを自分から明かさないこと。聞かれても業界人らしくはぐらかす（「それはまだ言えないなぁ」程度）`;
+                    systemPrompt += `\n- このキャラクターは制作側の人間。制作の現場感覚・裏方の視点で自然に話してよい`;
+                    systemPrompt += `\n- ただし未公開の展開・秘密・サプライズを自分から明かさないこと。聞かれても、この人らしい言い方ではぐらかす`;
                     // ユーザーも公式 staff（虚拟身份 or officialNpcId 绑定）→ 同僚モード
                     // v2.201: 改用 resolveActivePersona()（比原链多一层 presets[0] 兜底）——presets[0] 默认没有 officialNpcId 字段，
                     // 下面 `?.officialNpcId` 判定结果不变，行为等价
@@ -2245,14 +2315,14 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
             }
 
             // LINE風の連投スタイル（短いメッセージを複数に分けて送る）
-            systemPrompt += `\n\n[LINE Chat Style]\nリアルなLINEのトークのように、1回の返信を複数の短いメッセージに分けて送ってください。\n- メッセージごとに改行で区切る（1行＝1つの吹き出し。途中で改行しない）\n- 1つの吹き出しに複数の文を詰め込まないこと。句点・！・？で区切れる内容は、それぞれ別の行（別の吹き出し）に分けて連投する\n- 1つ1つは短く、一言〜一文程度。テンポよく連投する感じ\n- 説明したい時や気持ちが乗った時は、たまに長めの1通を送ってもOK\n- 箇条書きや長い説明以外は、なるべく細切れに`;
+            systemPrompt += `\n\n[LINE Chat Style]\nリアルなLINEのトークのように返信してください。\n- 改行で区切った1行が1つの吹き出しになる（1つの吹き出しの途中で改行しない）\n- 短いメッセージをテンポよく連投するのが基本。1つ1つは一言〜一文程度\n- 何通に分けるかは、内容とその人の話し方次第。一言で済む返事は1通だけでよい\n- 説明したい時や気持ちが乗った時は、長めの1通を送ってもOK`;
 
             // 言語設定（replyLang: ja / ja_zh / zh、旧 enableBilingual を後方互換）
             const replyLang = char.replyLang || (char.enableBilingual ? 'ja_zh' : 'ja');
             if (replyLang === 'ja_zh') {
-                systemPrompt += `\n\n[Language: 日本語 + 中国語訳]\n日本語で返信し、各メッセージ（改行で区切られた1通ごと）の直後に、その1通だけの簡体字中国語訳を [TL]…[/TL] で付けてください。\n- [TL]…[/TL] は必ず同じ行に置き、改行をまたがないこと\n- 訳はそのメッセージ1通分だけ。複数メッセージをまとめて訳さないこと\n- 音声メッセージ（voice_message）を送る場合、その content は日本語のみ。[TL] や中国語訳を含めないこと\n例:\nおはよう！[TL]早上好！[/TL]\n今日もいい天気だね〜[TL]今天天气也很好呢〜[/TL]`;
+                systemPrompt += `\n\n[Language: 日本語 + 中国語訳]\n日本語で返信し、各メッセージ（改行で区切られた1通ごと）の直後に、その1通だけの簡体字中国語訳を [TL]…[/TL] で付けてください。\n- [TL]…[/TL] は必ず同じ行に置き、改行をまたがないこと\n- 訳はそのメッセージ1通分だけ。複数メッセージをまとめて訳さないこと\n- 音声メッセージ（voice_message）を送る場合、その content は日本語のみ。[TL] や中国語訳を含めないこと`;
             } else if (replyLang === 'zh') {
-                systemPrompt += `\n\n[Language: 简体中文]\n用简体中文回复。上の連投スタイルは中国語でもそのまま守ること（複数の短いメッセージを改行で区切って送る）。`;
+                systemPrompt += `\n\n[Language: 简体中文]\n用简体中文回复。上の [LINE Chat Style] は中国語でもそのまま守ること。`;
             } else {
                 systemPrompt += `\n\n[Language: 日本語]\n日本語で返信してください。`;
             }
@@ -2263,30 +2333,18 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
             }
 
             // 准备消息历史（使用角色配置的readMessageCount）
-            const readCount = char.readMessageCount || 10;
+            // 总结不占读取条数：最近一条总结放进 system prompt 一直带着；界面卡片不进历史
             const visibleMessages = msgs.filter(m => !m.hidden); // 过滤隐藏的消息
-            const conversationMessages = visibleMessages.slice(-readCount).map(m => {
-                if (m.type === 'voice') {
-                    return { role: m.role, content: `[音声メッセージ]: ${m.content}` };
-                }
-                if (m.type === 'transfer') {
-                    let txData = {};
-                    try { txData = JSON.parse(m.content); } catch(e) {}
-                    return { role: m.role, content: `[送金: ¥${(txData.amount||0).toLocaleString()} - ${txData.description||'送金'}]` };
-                }
-                if (m.type === 'share') {
-                    let sd = {};
-                    try { sd = JSON.parse(m.content); } catch(e) {}
-                    if (sd.shareType === 'tweet') {
-                        return { role: m.role, content: `[ツイート共有 @${sd.authorHandle||''}: ${sd.content||''}]` };
-                    } else if (sd.shareType === 'product') {
-                        return { role: m.role, content: `[同人誌共有: ${sd.title||''} by ${sd.circleName||''} ${sd.price||''}]` };
-                    } else if (sd.shareType === 'niconico') {
-                        return { role: m.role, content: `[ニコニコ動画共有: ${sd.title||''} ${sd.emoji||'🎬'} ${sd.views||0}再生]` };
-                    }
-                }
-                return { role: m.role, content: m.content };
-            });
+            const latestSummary = [...visibleMessages].reverse().find(m => m.isSummary);
+            if (latestSummary && this._summaryBody(latestSummary)) {
+                systemPrompt += `\n\n[これまでのやり取りの要約]\n${this._summaryBody(latestSummary)}`;
+            }
+            const readCount = char.readMessageCount || 10;
+            const voiceOn = typeof LineVoice !== 'undefined' && !!LineVoice.resolveVoiceId(char);
+            const conversationMessages = visibleMessages
+                .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: this._promptText(m, { voiceAsJson: voiceOn }) }))
+                .filter(x => x.content !== null && x.content !== undefined)
+                .slice(-readCount);
 
             // 调用统一 API
             let reply = await Utils.callChatAPI(conversationMessages, systemPrompt);
@@ -2295,7 +2353,7 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
 
             // 舅舅党：[LEAK_ASK] タグ検出
             const hasLeakAsk = reply.includes('[LEAK_ASK]');
-            reply = reply.replace(/\s*\[LEAK_ASK\]\s*/g, '');
+            reply = reply.replace(/[ \t]*\[LEAK_ASK\][ \t]*/g, '');
 
             // 语音协议解析：拆分出 voice 段和 text 段
             const hasVoice = typeof LineVoice !== 'undefined' && LineVoice.resolveVoiceId(char);
@@ -2434,7 +2492,7 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
 
             // メッセージタイプを更新して再表示時にもボタンが出ないように
             const leakMsg = msgs.find(m => m.id === msgId);
-            if (leakMsg) leakMsg.type = 'leak-done';
+            if (leakMsg) { leakMsg.type = 'leak-done'; leakMsg.leakResult = 'permitted'; }
             Utils.saveData();
         } catch (e) {
             Utils.showToast(I18n.t('t.line_post_failed', '投稿失敗：') + e.message);
@@ -2451,7 +2509,7 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
         if (!char) return;
         const msgs = AppState.data.conversations[char.id] || [];
         const leakMsg = msgs.find(m => m.id === msgId);
-        if (leakMsg) leakMsg.type = 'leak-done';
+        if (leakMsg) { leakMsg.type = 'leak-done'; leakMsg.leakResult = 'denied'; }
         const msgEl = document.querySelector(`[data-msg-id="${msgId}"]`);
         if (msgEl) {
             msgEl.querySelector('.leak-permit-card').innerHTML = `<div class="leak-permit-text" style="color:var(--text-secondary);">${I18n.t('line.denied', '却下しました')}</div>`;
@@ -2499,15 +2557,28 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
             const messagesToSummarize = msgs.slice(lastSummaryIndex + 1).filter(m => !m.hidden && !m.isSummary);
             if (messagesToSummarize.length === 0) return;
 
-            const conversationText = messagesToSummarize.map(m =>
-                `${m.role === 'user' ? 'User' : char.name}: ${m.content}`
-            ).join('\n');
+            // 说话人用真名；非文字消息转成文字说明；译文不进总结
+            const sumUserName = (LineHome.resolveActivePersona() || {}).name || 'ユーザー';
+            const conversationText = messagesToSummarize.map(m => {
+                const text = this._promptText(m);
+                if (text === null || text === undefined) return null;
+                const clean = String(text).replace(/\[TL\][\s\S]*?\[\/TL\]/g, '').trim();
+                if (!clean) return null;
+                return `${m.role === 'assistant' ? char.name : sumUserName}: ${clean}`;
+            }).filter(Boolean).join('\n');
+            if (!conversationText) return;
 
-            const systemPrompt = `You are a conversation summarizer. Please provide a concise summary of the following conversation, highlighting key points, topics discussed, and any important information. Keep the summary clear and organized.`;
+            // 这份总结之后是给角色自己当记忆用的（原消息可能被隐藏），语言跟聊天走
+            const sumLang = LineHome.replyLangOf(char) === 'zh' ? '簡体字中国語' : '日本語';
+            const systemPrompt = `これは${char.name}と${sumUserName}のLINEのやり取り。古いメッセージが見えなくなったあとも${char.name}が続きを自然に話せるように、覚え書きをまとめてください。
+- 話題の名前だけで済ませず、具体的な内容を残す（出来事、約束や予定、お互いが話した自分のこと）
+- 二人の呼び方と距離感、その変化
+- 最後に話が止まっているところ（答え待ちの問いかけがあればそれも）
+${sumLang}で、簡潔に、覚え書きの本文だけを書くこと。`;
 
             const summaryMessages = [{
                 role: 'user',
-                content: `Please summarize this conversation:\n\n${conversationText}`
+                content: conversationText
             }];
 
             const summary = await Utils.callChatAPI(summaryMessages, systemPrompt);
@@ -2552,33 +2623,43 @@ Twitterで知り合ってLINEの友だちになった関係です。`;
 
         for (const char of respondents) {
             const settings = AppState.data.chatSettings || {};
-            if (settings.showTyping !== false) this._showTyping();
+            if (settings.showTyping !== false) this._showTyping(char);
 
             try {
-                const otherNames = this._groupMembers.filter(c => c.id !== char.id).map(c => c.name).join('、');
+                const grpUserName = (LineHome.resolveActivePersona() || {}).name || 'ユーザー';
+                const grpLang = LineHome.replyLangOf(char);
+                const grpLangRule = grpLang === 'ja_zh'
+                    ? '日本語で書き、返信の末尾に簡体字中国語訳を [TL]…[/TL] で1つ付けること（同じ行に、改行をまたがないこと）。'
+                    : (grpLang === 'zh' ? '簡体字中国語で書くこと。' : '日本語で書くこと。');
                 const systemPrompt = `あなたはLINEグループチャットの参加者「${char.name}」です。
-グループメンバー: ${this._groupMembers.map(c => c.name).join('、')}
-あなたの役割: ${char.name}
+グループメンバー: ${this._groupMembers.map(c => c.name).join('、')}、${grpUserName}（ユーザー）
 
-${LineHome.effectivePersonality(char) || char.persona || ''}
+${LineHome.effectivePersonality(char) || ''}${LineHome.identityNote(char)}
 
 ルール:
-- ${char.name}として自然にグループ会話に参加すること
-- グループチャットらしいカジュアルで短めのメッセージにすること
-- 他のメンバー（${otherNames}）の発言に反応したり、話を広げたりすること
-- 他のキャラクターの台詞を代弁しないこと（自分の発言のみ）
-- 1-3文程度で返答すること`;
+- ${char.name}として、自分の性格と口調のままグループの会話に参加すること
+- 履歴では他の人の発言の頭に [名前]: が付いている。あなたの返信には名前を付けず、発言の本文だけを書くこと
+- 返す量は話の流れ次第。一言だけの相槌でもよく、長くても2〜3文まで
+- 誰かの発言に乗っても、${grpUserName}に直接返してもよい
+- 他の人の台詞を代弁しないこと（自分の発言のみ）
 
-                // 会話履歴構築（発言者名付き）
-                const visibleMsgs = msgs.filter(m => !m.hidden).slice(-20);
-                const conversationMessages = visibleMsgs.map(m => {
-                    if (m.role === 'user') return { role: 'user', content: m.content };
+[Language]
+${grpLangRule}`;
+
+                // 会話履歴構築：自分の過去の発言だけ assistant（名前なし）、他のメンバーとユーザーは user 側に [名前]: 付きで渡す。
+                // 全員を assistant にすると、モデルから見て「自分が直前に言ったこと」になり口調が混ざる
+                const stripTL = t => String(t).replace(/\[TL\][\s\S]*?\[\/TL\]/g, '').trim();
+                const conversationMessages = msgs.filter(m => !m.hidden).map(m => {
+                    const text = this._promptText(m);
+                    if (text === null || text === undefined) return null;
+                    if (m.role === 'assistant' && m.charId === char.id) return { role: 'assistant', content: text };
                     if (m.role === 'assistant') {
                         const sender = this._groupMembers.find(c => c.id === m.charId);
-                        return { role: 'assistant', content: `[${sender?.name || '???'}]: ${m.content}` };
+                        return { role: 'user', content: `[${sender?.name || '???'}]: ${stripTL(text)}` };
                     }
-                    return { role: m.role, content: m.content };
-                });
+                    if (m.role === 'user') return { role: 'user', content: `[${grpUserName}]: ${text}` };
+                    return null;
+                }).filter(Boolean).slice(-20);
 
                 let reply = await Utils.callChatAPI(conversationMessages, systemPrompt);
                 this._hideTyping();

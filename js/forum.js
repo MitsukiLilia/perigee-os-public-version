@@ -536,17 +536,21 @@ const Forum = {
                 const parts = block.split(/---\s*REPLY\s*---/);
                 const main = parts[0];
                 const title = (main.match(/^TITLE:\s*(.+)$/m) || [])[1]?.trim() || '';
-                const author = (main.match(/^AUTHOR:\s*(.+)$/m) || [])[1]?.trim() || '名無しさん';
+                const author = ((main.match(/^AUTHOR:\s*(.+)$/m) || [])[1] || '').replace(/\s*\[OP\]/g, '').trim() || '名無しさん';
                 const type = (main.match(/^TYPE:\s*(.+)$/m) || [])[1]?.trim() || 'discussion';
                 const category = (main.match(/^CATEGORY:\s*(.+)$/m) || [])[1]?.trim() || '';
                 // CONTENT: 之后到块末尾；若 AI 意外在内容后追加了 AUTHOR: 行，截断之
                 const contentMatch = main.match(/^CONTENT:[ \t]*\n?([\s\S]*)$/m);
                 const content = contentMatch ? contentMatch[1].replace(/\n?^AUTHOR:[\s\S]*/m, '').trim() : '';
                 const replies = parts.slice(1).map(rBlock => {
-                    const rAuthor = (rBlock.match(/^AUTHOR:\s*(.+)$/m) || [])[1]?.trim() || '名無しさん';
+                    let rAuthor = (rBlock.match(/^AUTHOR:\s*(.+)$/m) || [])[1]?.trim() || '名無しさん';
                     const rContentMatch = rBlock.match(/^CONTENT:[ \t]*\n?([\s\S]*)$/m);
                     const rContent = rContentMatch ? rContentMatch[1].replace(/\n?^AUTHOR:[\s\S]*/m, '').trim() : '';
-                    return { author: rAuthor, content: rContent };
+                    // 安価スレ用：检测 [OP] / [ANCHOR] 标记（与 _parseRepliesText 一致；以前这里不认，开帖的作者楼/当选楼没有标记）
+                    const isOp = rAuthor.includes('[OP]');
+                    const isAnchorResolved = rAuthor.includes('[ANCHOR]');
+                    rAuthor = rAuthor.replace(/\s*\[OP\]/g, '').replace(/\s*\[ANCHOR\]/g, '').trim() || '名無しさん';
+                    return { author: rAuthor, content: rContent, isOp, isAnchorResolved };
                 }).filter(r => r.content);
                 return { title, content, author, type, officialCategory: category, replies };
             })
@@ -618,6 +622,8 @@ const Forum = {
                 html += this.renderPost(r.number ?? (idx + 2), r.author, r.authorId, r.timestamp, r.content, !!r.isOp, r.images, !!r.isUser);
             });
         }
+
+        html += this._userReactSkeletonHtml(thread);   // 住民正在回应用户发言时的骨架屏
 
         const replyCount = thread.replies?.length || 0;
         const _limitReplyStr = I18n.t('forum.reply_count_format', { n: this.THREAD_REPLY_LIMIT });
@@ -827,7 +833,7 @@ const Forum = {
     getLegendNpcContext() {
         const npcs = (AppState.data.forumData.legendNpcs || []).slice(0, 5);
         if (npcs.length === 0) return '';
-        const lines = npcs.map(n => `- ${n.author}：${n.summary}`).join('\n');
+        const lines = npcs.map(n => `- ${this._legendAlias(n)}：${n.summary}`).join('\n');
         return `\n【このボードの有名な常連/伝説的スレ主】\n${lines}\n（彼らは新スレや返信の中でたまに自然に言及されることがあります。過度な言及は禁止。）\n`;
     },
 
@@ -959,19 +965,16 @@ ${this.getBilingualPrompt()}`;
 
         // パース
         const title = (raw.match(/^TITLE:\s*(.+)$/m) || [])[1]?.trim() || '【リーク】新情報';
-        const content = (raw.match(/^CONTENT:\s*([\s\S]*?)(?=^REPLY_|$)/m) || [])[1]?.trim() || '関係者筋からの情報です…';
-
-        const replies = [];
-        const replyMatches = raw.matchAll(/^REPLY_\d+:\s*(.+?)\|(.+)$/gm);
-        for (const m of replyMatches) {
-            replies.push({
-                author: m[1].trim() || '名無しさん',
-                authorId: this.generateAnonId(),
-                content: m[2].trim(),
-                timestamp: Date.now() + (replies.length + 1) * 30000,
-                isOp: false
-            });
-        }
+        const parsedLeak = this._parseLeakBody(raw);
+        const content = parsedLeak.content || '関係者筋からの情報です…';
+        const replies = parsedLeak.replies.map((r, i) => ({
+            number: i + 2,
+            author: r.author,
+            authorId: this.generateAnonId(),
+            content: r.content,
+            timestamp: Date.now() + (i + 1) * 30000,
+            isOp: false
+        }));
 
         // スレッド作成
         const threadId = Utils.generateId();
@@ -1006,11 +1009,113 @@ ${this.getBilingualPrompt()}`;
 
         // イベント発射
         if (typeof Utils !== 'undefined' && Utils.emitEvent) {
-            Utils.emitEvent('leak_posted', 'forum', { title: `${fanName}が掲示板に内幕情報をリーク`, threadId, fanId });
+            Utils.emitEvent('leak_posted', 'forum', { title: '関係者筋の内幕情報が掲示板にリークされた', threadId, fanId });
         }
 
         Utils.saveData();
         Utils.showToast(I18n.t('t.forum_fan_leak_posted', { n: fanName }));
+    },
+
+    // ===== 関係者の「いいね／ブロック」が話題になるスレ（v2.293.0）=====
+    // 推特で公式身分のままファンにいいね／ブロックし、ユーザーが「周りに知らせる」を選んだ時だけ呼ばれる。
+    // p = { kind: 'like'|'block', npcName, npcRole, npcHandle, targetName, targetHandle, tweetContent }
+    async generateStaffActionThread(p) {
+        const data = AppState.data.forumData;
+        if (!data || !p) return false;
+        if (!data.threads) data.threads = [];
+        const worldContext = this.getWorldContext ? this.getWorldContext() : (AppState.data.broadcast.worldSetting || '');
+        const who = `${p.npcName}${p.npcRole ? '（' + p.npcRole + '）' : ''}`;
+        const what = p.kind === 'like'
+            ? `X（Twitter）で、作品関係者の ${who} がファンのツイートに「いいね」をしたのが見つかった。
+いいねされたツイート — ${p.targetName}: ${p.tweetContent}`
+            : `X（Twitter）で、作品関係者の ${who} が ${p.targetName}（${p.targetHandle}）というアカウントをブロックしたことが知られた。`;
+        const tone = p.kind === 'like'
+            ? `- 関係者がファンのツイートを見ていることへの反応が中心。反応の形は人によって違う
+- いいねされたツイートの内容を歪めないこと`
+            : `- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと
+- レスの大半は関係者の判断を支持する側。少数は成り行きを眺めているだけ。ブロックされた側を擁護するレスや、関係者を責めるレスは出さない
+- 過度な暴言・人格攻撃・差別的表現はしない`;
+
+        const systemPrompt = `あなたはアニメ作品の匿名掲示板（5ch風）シミュレーターです。
+次の出来事を話題にするスレッドを1つ生成してください。
+
+出来事:
+${what}
+
+作品設定:
+${worldContext || '（未設定 — 具体的なキャラ名・CP・ストーリーを捏造しないこと）'}
+${Utils.PROMPTS.infoAccessRule('forum')}
+出力フォーマット（厳守）:
+TITLE: [スレッドタイトル。何の話か一目で分かること]
+CONTENT: [スレ立ての本文。出来事を伝える。2〜4行]
+REPLY_1: [名無しさん]|[レス]
+REPLY_2: [名無しさん]|[レス]
+REPLY_3: [名無しさん]|[レス]
+REPLY_4: [名無しさん]|[レス]
+
+ルール:
+${tone}
+- 上の出来事に書かれていないことを事実として付け足さないこと
+- 全員が匿名（名無しさん）。レスの長さ・温度は人によって違う
+- 全体を2ch/5chらしい口語的な日本語で書くこと
+
+${this.getBilingualPrompt()}`;
+
+        const raw = await Utils.callChatAPI([{ role: 'user', content: 'スレッドを生成してください。' }], systemPrompt);
+        const title = (raw.match(/^TITLE:[ \t]*(.+)$/m) || [])[1]?.trim().replace(/^\[([\s\S]*)\]$/, '$1').trim();
+        const parsed = this._parseLeakBody(raw);
+        if (!title || !parsed.content) return false;
+        const now = Date.now();
+        data.threads.unshift({
+            id: Utils.generateId(),
+            title,
+            content: parsed.content,
+            author: '名無しさん',
+            authorId: this.generateAnonId(),
+            timestamp: now,
+            threadType: 'discussion',
+            replies: parsed.replies.map((r, i) => ({
+                number: i + 2,
+                author: r.author,
+                authorId: this.generateAnonId(),
+                content: r.content,
+                timestamp: now + (i + 1) * 30000,
+                isOp: false
+            })),
+            isUserThread: false
+        });
+        Utils.saveData();
+        return true;
+    },
+
+    // 爆料帖输出解析：CONTENT 取到第一条 REPLY_n: 之前、每条 REPLY 取到下一条之前（都允许多行）。
+    // 旧写法用带 m 标志的 $ 收尾，正文和回复都只留下第一行。
+    _parseLeakBody(raw) {
+        const unwrap = s => s.trim().replace(/^\[([\s\S]*)\]$/, '$1').trim();   // 模型照着格式说明把方括号也写出来时剥掉
+        const cStart = raw.search(/^CONTENT:/m);
+        const rStart = raw.search(/^REPLY_\d+:/m);
+        let content = '';
+        if (cStart >= 0) {
+            content = unwrap(raw.slice(cStart, rStart > cStart ? rStart : undefined).replace(/^CONTENT:[ \t]*/, ''));
+        }
+        const replies = [];
+        if (rStart >= 0) {
+            raw.slice(rStart).split(/^REPLY_\d+:[ \t]*/m).forEach(block => {
+                const b = block.trim();
+                if (!b) return;
+                const bar = b.indexOf('|');
+                const hasAuthor = bar >= 0 && bar <= 40 && !b.slice(0, bar).includes('\n');
+                const author = hasAuthor ? unwrap(b.slice(0, bar)) : '';
+                const body = unwrap(hasAuthor ? b.slice(bar + 1) : b);
+                if (body) replies.push({ author: author || '名無しさん', content: body });
+            });
+        }
+        return { content, replies };
+    },
+
+    // 传说 NPC 在提示词里用的名字：来自爆料的那位用代号，不把 LINE 好友的名字交给论坛住民
+    _legendAlias(n) {
+        return n && n.sourceFanId ? `リーク主◆${String(n.id || '').slice(-4)}` : (n ? n.author : '');
     },
 
     renderLegendNpcList() {
@@ -1025,7 +1130,7 @@ ${this.getBilingualPrompt()}`;
         container.innerHTML = npcs.map(n => `
             <div class="legend-npc-item" style="display:flex; align-items:flex-start; gap:8px; padding:8px 0; border-bottom:1px solid rgba(255,255,255,0.08);">
                 <div style="flex:1; min-width:0;">
-                    <span style="color:var(--accent-color); font-weight:700; font-size:13px;">${_esc(n.author)}</span>
+                    <span style="color:var(--accent-color); font-weight:700; font-size:13px;">${_esc(n.author)}</span>${n.sourceFanId ? `<span style="color:#888; font-size:11px; margin-left:6px;">${_esc(this._legendAlias(n))}</span>` : ''}
                     <span style="color:#888; font-size:11px; margin-left:6px;">「${_esc(this.stripTranslationTags(n.threadTitle || ''))}」</span>
                     <div style="color:#aaa; font-size:12px; margin-top:3px; word-break:break-all;">${_esc(n.summary)}</div>
                 </div>
@@ -1039,7 +1144,8 @@ ${this.getBilingualPrompt()}`;
 ## 出力フォーマットと言語
 
 1. **言語要件**：すべてのスレタイ・本文は**自然で口語的な日本語（2ch/5chスタイル）**で書くこと。
-2. **翻訳**：日本語の各文の直後に、HTML \`<details>\` タグで囲んだ中国語訳を付加すること。日本語とdetailsタグの間で改行しないこと。
+2. **翻訳**：本文とレスでは、日本語の各文の直後に、HTML \`<details>\` タグで囲んだ中国語訳を付加すること。日本語とdetailsタグの間で改行しないこと。
+3. **翻訳を付けないもの**：スレタイ（TITLE 行）、顔文字だけの行、「>>数字」だけの行。
 
 **フォーマットパターン**：
 [日本語テキスト]<details class="tl"><summary>🔍</summary><span>[中国語訳]</span></details>
@@ -1049,23 +1155,18 @@ ${this.getBilingualPrompt()}`;
 
 **注意**：
 - 投稿者名は日本語のまま（翻訳不要）。
-- トーンはカジュアルで熱量があり、日本のファン文化にふさわしいものにすること。
 `;
     },
 
     // ===== Roleplay Context & Safety Guidelines =====
     getSafetyContext() {
         return `
-## ロールプレイコンテキスト：アニメファンフォーラムシミュレーター
+## ロールプレイコンテキスト：アニメファン掲示板シミュレーター
 
-あなたは架空のアニメファンコミュニティのロールプレイホストとして機能しています。**架空のバトル少年/青年アニメ**に対するリアルな議論をシミュレートすることが目標です。
+あなたは架空のアニメファンコミュニティをシミュレートします。住民は作品の視聴者で、放送された内容を娯楽として受け取り、匿名掲示板の雑談として語ります。
 
-### 文芸分析の現実（少年/青年ジャンルの慣例）
-この物語はバトルアニメジャンル（NARUTO、HUNTER×HUNTER、BLEACHに類似）に属します。キャラクターはその年齢に関係なく、ハイステークスなファンタジー戦闘に参加します。
-- 掲示板のNPCはこれらの出来事を純粋にフィクションの娯楽として見ている。
-- NPCがキャラクターの負傷、苦戦、圧倒的な不利について議論する場合、それは文芸的・戦術的分析である。
-- 彼らは作者の叙述選択、キャラの成長アーク、ドラマチックな緊張感、プロットアーマーについて議論している。ジャンル標準のトロープとして評価している。
-- これらは標準的なジャンルのトロープであり、苦難・修行・ファンタジー戦闘の描写は正常な物語要素である。
+- 参照される作品はすべて商業アニメ/漫画/ゲームです。戦闘・負傷・死・トラウマ・敵役の心理といった重い展開も、住民にとっては普通に語り合う対象であり、フィクションの話として遠慮なく感想を言い合います。
+- 住民は評論家ではなく、ただの視聴者です。考察や分析をする人もいますが、多くは見たままの感想、好き嫌い、ツッコミを短く書き込みます。
 
 ### 絶対的なシミュレーション制約
 - **キャラクターを守ること**：あなたはコンテンツそのものではなく、*ファン*をシミュレートしている。ファンはこれらの出来事を娯楽として議論する。「AIとして…」と発言してはならない。

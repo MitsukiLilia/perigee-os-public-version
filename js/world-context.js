@@ -5,20 +5,38 @@
 // 跨脚本共享全局词法环境）——均为调用时才解引用，本文件虽先于 forum.js 加载亦安全（首次调用远在两者执行完之后）
 const WorldContext = {
     // opts.scan：可选，回帖类调用传入的已有讨论文字，用于触发更早集的完整块
+    // opts.audience：可选。缺省 = 论坛口径（带【论坛规则】和写给论坛 NPC 的讨论指示），所有旧调用方不变。
+    //   'magazine' = 读者不是论坛 NPC（杂志的记者/受访者/作品里的角色）：不带【论坛规则】，
+    //   讨论指示换成不指定读者身份的「时间线的读法」，其中的事实性约束（公开范围、演出≠角色认知、强弱照原文）保留
     get(opts) {
         const data = AppState.data.forumData;
+        const _neutral = !!(opts && opts.audience === 'magazine');
         let context = '';
-        if (AppState.data.broadcast.worldSetting) context += `【世界观设定】\n${AppState.data.broadcast.worldSetting}\n\n`;
+        // 世界书条目的插入位置（v2.291.0）：entry.position = 'first' | 'last'，缺省 = 默认位置（世界观设定之后）。
+        // first → 整块最前；last → 整块最末（时间线与讨论范围规则之后，离各板块的任务指令最近）。
+        // 没有任何条目设过位置时，输出与旧版逐字节相同。
         const _wbIds = Utils.getActiveWorldBookIds();
-        _wbIds.forEach(wbId => {
-            const book = (AppState.data.worldBooks || []).find(b => b.id === wbId);
-            if (book && book.entries) {
-                context += `【世界书「${book.name}」】\n`;
-                book.entries.filter(e => e.enabled !== false).forEach(e => { context += `[${e.title}] ${e.content}\n`; });
-                context += '\n';
-            }
-        });
-        if (data.forumRules) context += `【论坛规则】\n${data.forumRules}\n\n`;
+        const _wbPos = e => (e.position === 'first' || e.position === 'last') ? e.position : 'default';
+        const _wbBlock = (pos) => {
+            let out = '';
+            _wbIds.forEach(wbId => {
+                const book = (AppState.data.worldBooks || []).find(b => b.id === wbId);
+                if (!book || !book.entries) return;
+                const enabled = book.entries.filter(e => e.enabled !== false);
+                const mine = enabled.filter(e => _wbPos(e) === pos);
+                // 默认位置：整本都没挪过位置时照旧输出书名行（哪怕没有启用条目）；条目全被挪走则不留空书名
+                if (!mine.length && !(pos === 'default' && mine.length === enabled.length)) return;
+                out += `【世界书「${book.name}」】\n`;
+                mine.forEach(e => { out += `[${e.title}] ${e.content}\n`; });
+                out += '\n';
+            });
+            return out;
+        };
+        const _wbLast = _wbBlock('last');
+        context += _wbBlock('first');
+        if (AppState.data.broadcast.worldSetting) context += `【世界观设定】\n${AppState.data.broadcast.worldSetting}\n\n`;
+        context += _wbBlock('default');
+        if (data.forumRules && !_neutral) context += `【论坛规则】\n${data.forumRules}\n\n`;
 
         const plotProgress = AppState.data.broadcast.plotProgress || [];
         const officialInfo = AppState.data.broadcast.officialInfo || [];
@@ -29,7 +47,7 @@ const WorldContext = {
 
         if (!plotProgress.length && !officialInfo.length && !mergedSummaries.length && !plotSummaries.length && !officialSummaries.length) {
             if (typeof Anniversary !== 'undefined') context += Anniversary.getContextSection();
-            return context;
+            return context + _wbLast;
         }
 
         // ── 合并时间线 ──────────────────────────────────────────────
@@ -71,7 +89,8 @@ const WorldContext = {
                 context += `[情报总结·第${i + 1}期（涵盖：${titleList}）]\n${s.content}\n\n`;
             });
             // ⚠️ 关键提示：总结内的所有事件均为已发生历史事实
-            context += `⚠️ 【重要】上述总结所涵盖的全部剧情均为【已播出/已发生】的历史事实，所有官方情报均为【已公开发布】的真实内容。论坛NPC在讨论时必须将这些事件视为早已发生过的历史——禁止出现"期待播出""何时动画化""希望官方能做"等与已发生事件相矛盾的说法。\n\n`;
+            if (_neutral) context += `⚠️ 【重要】上述总结所涵盖的全部剧情均为【已播出/已发生】的历史事实，所有官方情报均为【已公开发布】的真实内容。\n\n`;
+            else context += `⚠️ 【重要】上述总结所涵盖的全部剧情均为【已播出/已发生】的历史事实，所有官方情报均为【已公开发布】的真实内容。论坛NPC在讨论时必须将这些事件视为早已发生过的历史——禁止出现"期待播出""何时动画化""希望官方能做"等与已发生事件相矛盾的说法。\n\n`;
             context += `── 近期详细内容 ──\n\n`;
         }
 
@@ -167,15 +186,25 @@ const WorldContext = {
             }
         }
 
-        context += `【当前讨论范围】请根据以上时间线内容生成讨论。NPC们应该：\n`;
-        context += `- 只知道时间线中已明确记录的剧情与情报内容\n`;
-        context += `- 各官方情报在其标注的剧情节点之后才被粉丝所知\n`;
-        context += `- 若时间线末尾出现"预告/即将放送"类情报，NPC可以期待、猜测，但不能知道其实际内容\n`;
-        context += `- ⚠️ 动画演出 ≠ 角色认知：剧情描述是面向观众的叙事（包含回忆画面、旁白、闪回、蒙太奇等演出手法）。角色只知道自己在故事中实际获得的信息——例如角色A看角色B的日记，观众看到了配合日记内容的过去影像回闪，但角色A只是在读日记文字，并没有"看到"那些过去的画面。讨论时必须区分"观众通过演出了解到的信息"和"角色本人实际知道的信息"\n`;
-        context += `- ⚠️ 强弱/胜负/能力对比：时间线中明确记录的强弱关系、胜负结果是不可动摇的事实，讨论时必须按原文描述，禁止"平衡化"（如把"A轻松击败B"演绎成"势均力敌"），禁止基于角色性别、体型做任何强度预设\n\n`;
+        if (_neutral) {
+            context += `【时间线的读法】\n`;
+            context += `- 时间线中已明确记录的剧情与情报，才是已经公开的内容\n`;
+            context += `- 各官方情报在其标注的剧情节点之后才公开\n`;
+            context += `- 时间线末尾的"预告/即将放送"类情报只代表这件事已被预告，其实际内容尚不存在\n`;
+            context += `- ⚠️ 动画演出 ≠ 角色认知：剧情描述是面向观众的叙事（包含回忆画面、旁白、闪回、蒙太奇等演出手法）。角色只知道自己在故事中实际获得的信息，观众通过演出看到的画面不等于角色本人看到的\n`;
+            context += `- ⚠️ 强弱/胜负/能力对比：时间线中明确记录的强弱关系、胜负结果是不可动摇的事实，必须按原文描述，禁止"平衡化"，禁止基于角色性别、体型做任何强度预设\n\n`;
+        } else {
+            context += `【当前讨论范围】请根据以上时间线内容生成讨论。NPC们应该：\n`;
+            context += `- 只知道时间线中已明确记录的剧情与情报内容\n`;
+            context += `- 各官方情报在其标注的剧情节点之后才被粉丝所知\n`;
+            context += `- 若时间线末尾出现"预告/即将放送"类情报，NPC可以期待、猜测，但不能知道其实际内容\n`;
+            context += `- ⚠️ 动画演出 ≠ 角色认知：剧情描述是面向观众的叙事（包含回忆画面、旁白、闪回、蒙太奇等演出手法）。角色只知道自己在故事中实际获得的信息——例如角色A看角色B的日记，观众看到了配合日记内容的过去影像回闪，但角色A只是在读日记文字，并没有"看到"那些过去的画面。讨论时必须区分"观众通过演出了解到的信息"和"角色本人实际知道的信息"\n`;
+            context += `- ⚠️ 强弱/胜负/能力对比：时间线中明确记录的强弱关系、胜负结果是不可动摇的事实，讨论时必须按原文描述，禁止"平衡化"（如把"A轻松击败B"演绎成"势均力敌"），禁止基于角色性别、体型做任何强度预设\n\n`;
+
+        }
 
         if (typeof Anniversary !== 'undefined') context += Anniversary.getContextSection();
-        return context;
+        return context + _wbLast;
     },
 
     // 总结估算量超过阈值一半且多于 2 期时：最近 2 期之外的每期切成集，

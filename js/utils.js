@@ -386,6 +386,33 @@ const MIGRATIONS = [
         }
     },
     // ↑ 新迁移只在这里 append（v 递增），并遵守顶部铁律 ①②③
+    {
+        v: 8,
+        desc: 'v2.288 论坛存量楼层补标记：缺楼号的回复补 number（爆料帖）；作者名里字面的 [OP]/[ANCHOR] '
+            + '转成 isOp/isAnchorResolved（安価スレ开帖时没被识别的作者楼/当选楼）；安価スレ补 opAuthor',
+        run(data) {
+            const threads = (data.forumData && Array.isArray(data.forumData.threads)) ? data.forumData.threads : [];
+            // 幂等：只动「缺 number」「作者名仍带字面标记」「安価スレ缺 opAuthor」的数据，补完后再跑不会再命中
+            const strip = s => s.replace(/\s*\[OP\]/g, '').replace(/\s*\[ANCHOR\]/g, '').trim();
+            threads.forEach(t => {
+                if (!t || !Array.isArray(t.replies)) return;
+                if (typeof t.author === 'string' && t.author.includes('[OP]')) t.author = strip(t.author) || '名無しさん';
+                t.replies.forEach((r, idx) => {
+                    if (!r) return;
+                    if (typeof r.number !== 'number') r.number = idx + 2;
+                    if (typeof r.author === 'string' && /\[(OP|ANCHOR)\]/.test(r.author)) {
+                        if (r.author.includes('[OP]')) r.isOp = true;
+                        if (r.author.includes('[ANCHOR]')) r.isAnchorResolved = true;
+                        r.author = strip(r.author) || '名無しさん';
+                    }
+                });
+                if (t.threadType === 'anchor' && !t.opAuthor) {
+                    const op = t.replies.find(r => r && r.isOp);
+                    if (op && op.author) t.opAuthor = op.author;
+                }
+            });
+        }
+    },
 ];
 
 const Utils = {
@@ -509,6 +536,50 @@ const Utils = {
         } finally {
             Utils._locks.delete(key);
         }
+    },
+
+    // ===== 「KEY: value」行协议的解析小件（Niconico 生成 / PV 投稿包装共用，v2.302.0）=====
+    // parseKeyedFields：只有白名单 keys 里的字段名才开启新字段——简介里「BGM: 〜」这类行不会把字段截断。
+    // multilineKeys 里的字段可以跨行，遇到空行或代码围栏就结束（块尾的「以上です」不会被吞进最后一个字段）；
+    // 其余字段只取同一行（数字字段不会把下一行的注释拼进来）。容忍行首序号・箇条書き記号・**強調**、全角コロン。
+    // 同名字段只取第一次出现。返回 { KEY: '值' }，没出现的字段不在对象里。
+    parseKeyedFields(text, keys, multilineKeys) {
+        const out = {};
+        const multi = new Set(multilineKeys || []);
+        const alt = keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+        const head = new RegExp(`^\\s*(?:[-*・•]\\s*|\\d+[.)．、]\\s*)?\\**(${alt})\\**\\s*[:：]\\s*(.*)$`);
+        let cur = null;
+        String(text || '').split(/\r?\n/).forEach(line => {
+            const m = line.match(head);
+            if (m) {
+                const key = m[1];
+                if (key in out) { cur = null; return; }
+                out[key] = m[2].replace(/^\*+\s*/, '').trim();
+                cur = multi.has(key) ? key : null;
+                return;
+            }
+            if (!line.trim() || /^\s*```/.test(line)) { cur = null; return; }
+            if (cur) out[cur] = out[cur] ? out[cur] + '\n' + line.trim() : line.trim();
+        });
+        return out;
+    },
+    // 「名前:本文」→ { author, text }。全角コロン可；行頭が「1:25」のような再生位置なら名前とみなさない
+    splitAuthorText(s, anon) {
+        const str = String(s || '').trim();
+        const m = str.match(/^(?!\d{1,2}:\d{2}(?!\d))([^:：\n]{1,30})[:：]\s*([\s\S]+)$/);
+        return m ? { author: m[1].trim(), text: m[2].trim() } : { author: anon, text: str };
+    },
+    // タグ文字列 → 配列。半角・全角カンマと読点のどれで区切られていても切る。先頭の #／＃ は外す
+    splitTags(s) {
+        return String(s || '').split(/[,、，]/).map(t => t.trim().replace(/^[#＃]+/, '').trim()).filter(Boolean);
+    },
+    // 数字の文字列 → 整数。千位区切りのカンマ・「回」などの単位を無視し、「1.2万」は 12000。読めなければ NaN
+    parseCount(s) {
+        const str = String(s == null ? '' : s).replace(/[,，\s]/g, '');
+        const man = str.match(/(\d+(?:\.\d+)?)万/);
+        if (man) return Math.round(parseFloat(man[1]) * 10000);
+        const d = str.match(/\d+/);
+        return d ? parseInt(d[0], 10) : NaN;
     },
 
     // trackBlobUrl / revokeBlobScope：ObjectURL 按 scope 登记、随视图关闭统一回收。
@@ -678,6 +749,8 @@ const Utils = {
         switch(mode) {
             case 'google':
                 return await this.callGoogleAPI(messages, systemPrompt, options);
+            case 'vertex':      // Google Cloud Vertex AI（服务账号 JSON），请求/响应体与 AI Studio 同构
+                return await this.callVertexAPI(messages, systemPrompt, options);
             case 'claude':
                 return await this.callClaudeAPI(messages, systemPrompt, options);
             case 'deepseek':
@@ -803,9 +876,10 @@ const Utils = {
     },
 
     // Google AI Studio API
-    async callGoogleAPI(messages, systemPrompt = null, options = null) {
+    // _transport（内部用、可选）：{ endpoint, headers } — Vertex 模式复用同一套请求体/响应解析，只换地址和鉴权头
+    async callGoogleAPI(messages, systemPrompt = null, options = null, _transport = null) {
         const config = AppState.data.apiConfig;
-        const endpoint = `${config.url}/v1beta/models/${config.model}:generateContent?key=${config.key}`;
+        const endpoint = _transport?.endpoint || `${config.url}/v1beta/models/${config.model}:generateContent?key=${config.key}`;
 
         // 转换消息格式
         let contents = [];
@@ -839,11 +913,13 @@ const Utils = {
                 maxOutputTokens: options?.maxTokens ?? 50000
             }
         };
+        // 调用方可按次指定安全过滤档（不传则用服务端默认）
+        if (Array.isArray(options?.safetySettings)) requestBody.safetySettings = options.safetySettings;
 
         // 不打印 endpoint（含 ?key=）与 requestBody，避免明文 key / 用户内容进控制台
         const res = await this._fetchWithTimeout(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(_transport?.headers || {}) },
             body: JSON.stringify(requestBody)
         });
 
@@ -868,6 +944,115 @@ const Utils = {
             const err = new Error('Google API 返回格式错误'); err.code = 'parse'; throw err;
         }
         return text;
+    },
+
+    // ===== Google Cloud Vertex AI（服务账号 JSON 凭证） =====
+    // 凭证存放：apiConfig.key 里放一段 JSON 字符串 { client_email, private_key, project_id, region }
+    // （设置页导入服务账号 JSON 时只留这几项）。沿用 key 字段 → 预设/备份/「未配置」判断都不用另开结构。
+    // 全程浏览器直连 Google（换 token：oauth2.googleapis.com；生成：aiplatform.googleapis.com），不经任何中间服务器。
+    parseVertexCredential(raw) {
+        let obj = raw;
+        if (typeof raw === 'string') {
+            try { obj = JSON.parse(raw); } catch (e) { return null; }
+        }
+        if (!obj || typeof obj !== 'object') return null;
+        const { client_email, private_key, project_id } = obj;
+        if (typeof client_email !== 'string' || !client_email) return null;
+        if (typeof private_key !== 'string' || !private_key.includes('PRIVATE KEY')) return null;
+        if (typeof project_id !== 'string' || !project_id) return null;
+        const region = (typeof obj.region === 'string' && obj.region.trim()) ? obj.region.trim() : 'global';
+        return { client_email, private_key, project_id, region };
+    },
+
+    // region=global 时域名不带区域前缀
+    vertexBaseUrl(region) {
+        return (!region || region === 'global')
+            ? 'https://aiplatform.googleapis.com'
+            : `https://${region}-aiplatform.googleapis.com`;
+    },
+
+    _b64url(input) {
+        const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : new Uint8Array(input);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    },
+
+    // 用服务账号私钥签一张 RS256 JWT（有效期 1 小时），拿去换 access token
+    async _vertexSignJwt(cred) {
+        const subtle = (typeof crypto !== 'undefined') && crypto.subtle;
+        if (!subtle) { const err = new Error('当前环境不支持加密接口（需要 https 或 localhost）'); err.code = 'api'; throw err; }
+        const now = Math.floor(Date.now() / 1000);
+        const head = this._b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+        const body = this._b64url(JSON.stringify({
+            iss: cred.client_email,
+            scope: 'https://www.googleapis.com/auth/cloud-platform',
+            aud: 'https://oauth2.googleapis.com/token',
+            iat: now,
+            exp: now + 3600
+        }));
+        const pem = cred.private_key.replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, '');
+        let der;
+        try {
+            const bin = atob(pem);
+            der = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) der[i] = bin.charCodeAt(i);
+        } catch (e) {
+            const err = new Error('Vertex 凭证里的私钥格式不对'); err.code = 'api'; throw err;
+        }
+        let key;
+        try {
+            key = await subtle.importKey('pkcs8', der.buffer, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+        } catch (e) {
+            const err = new Error('Vertex 凭证里的私钥无法读取'); err.code = 'api'; throw err;
+        }
+        const sig = await subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(`${head}.${body}`));
+        return `${head}.${body}.${this._b64url(sig)}`;
+    },
+
+    // access token 内存缓存（不落盘）：同一凭证 1 小时内复用，过期前 2 分钟换新
+    _vertexTokenCache: null,
+    async getVertexAccessToken(cred, forceRefresh = false) {
+        const cacheId = `${cred.client_email}|${cred.private_key.length}`;
+        const c = this._vertexTokenCache;
+        if (!forceRefresh && c && c.id === cacheId && c.exp - 120000 > Date.now()) return c.token;
+
+        const jwt = await this._vertexSignJwt(cred);
+        const res = await this._fetchWithTimeout('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }).toString()
+        }, 30000);
+        if (!res.ok) {
+            const errorText = await res.text();
+            const err = new Error(`Vertex 凭证验证失败 (${res.status}): ${errorText}`);
+            err.code = 'api';
+            err.status = res.status;
+            throw err;
+        }
+        const data = await res.json();
+        if (!data.access_token) { const err = new Error('Vertex 凭证验证失败：没有拿到 access token'); err.code = 'api'; throw err; }
+        this._vertexTokenCache = { id: cacheId, token: data.access_token, exp: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
+        return data.access_token;
+    },
+
+    async callVertexAPI(messages, systemPrompt = null, options = null) {
+        const config = AppState.data.apiConfig;
+        const cred = this.parseVertexCredential(config.key);
+        if (!cred) { const err = new Error('请先在设置中导入 Vertex 服务账号 JSON'); err.code = 'api'; throw err; }
+        const endpoint = `${this.vertexBaseUrl(cred.region)}/v1/projects/${encodeURIComponent(cred.project_id)}/locations/${encodeURIComponent(cred.region)}/publishers/google/models/${encodeURIComponent(config.model)}:generateContent`;
+
+        const run = async (forceRefresh) => {
+            const token = await this.getVertexAccessToken(cred, forceRefresh);
+            return await this.callGoogleAPI(messages, systemPrompt, options, { endpoint, headers: { 'Authorization': `Bearer ${token}` } });
+        };
+        try {
+            return await run(false);
+        } catch (e) {
+            // 缓存的 token 被提前作废时 Google 回 401：换一张新的再试一次
+            if (e && e.status === 401) return await run(true);
+            throw e;
+        }
     },
 
     // Toast 轻量提示
@@ -1007,8 +1192,13 @@ const Utils = {
     },
 
     // 跨模块联动 prompt 片段
-    getEventContextPrompt(limit = 5) {
-        const events = this.getRecentEvents({ limit });
+    // opts.excludeSource：その板块自身が出した動向を除く（自分の出力を自分に食わせない）。省略時は従来通り
+    getEventContextPrompt(limit = 5, opts) {
+        let events = this.getRecentEvents({});
+        // 即売会に紐づく動向は、その即売会が話題の窓に入っている間だけ出す（Melonbooks の闸門と同期）
+        if (typeof Melonbooks !== 'undefined' && Melonbooks.isEventNewsVisible) events = events.filter(e => Melonbooks.isEventNewsVisible(e));
+        if (opts && opts.excludeSource) events = events.filter(e => e.source !== opts.excludeSource);
+        if (limit) events = events.slice(0, limit);
         if (events.length === 0) return '';
         const TYPE_LABELS = this.EVENT_TYPE_LABELS;
         const lines = events.map(e => {
@@ -1018,16 +1208,34 @@ const Utils = {
         return `\n【最近のコミュニティ動向】\n${lines.join('\n')}\n`;
     },
 
+    // 分级标记判定（推特 pixiv 卡片的 R-18 角标 Twitter._pixivIsR18 用）。
+    // 「成人済」是作者自报已成年、不是作品分级，不算；「R-18なし」「非R18」这类否定说明先剔掉再判。
+    _ADULT_NEG_RE: /(?:R-?18|18\s*禁|成人向け?|NSFW|ＮＳＦＷ)\s*(?:要素|描写|表現)?\s*(?:なし|無し|ナシ|ではない|ではありません|じゃない|じゃありません)(?!崩|くず)|(?:non|no)[\s-]*(?:R-?18|NSFW)|非\s*R-?18/gi,
+    _ADULT_RE: /R-?18|18\s*禁|成人向け?|成人指定|18\s*\+|全年齢対象外|ＮＳＦＷ|NSFW/i,
+    hasAdultMark(text) {
+        const s = String(text || '').replace(this._ADULT_NEG_RE, ' ');
+        return this._ADULT_RE.test(s);
+    },
+
     // ═══════════════════════════════════════════════════════
     // 共享 AI prompt 片段（避免在 6 个仿真模块里重复定义）
     // ═══════════════════════════════════════════════════════
     PROMPTS: {
         // 情報アクセス制限（厳守）— 防止 AI 引用未公开设定资料
         // 用法：${Utils.PROMPTS.infoAccessRule()} 或 ${Utils.PROMPTS.infoAccessRule('forum')}
+        // 'doujin'（Melonbooks）：主語を「同人誌を作る人たち」にする。規則の本文は同じ
+        // 'market'（Mercari）：主語を「フリマの出品者・買い手」にする。規則の本文は同じ
+        // 'sns'（微博・Lofter）：主語を「SNS で投稿・コメントする人たち」にする。規則の本文は同じ
         infoAccessRule(mode) {
             const intro = mode === 'forum'
                 ? '掲示板のNPCは「作品の視聴者・ファン」です。'
-                : 'あなたは「作品の視聴者・ファン」の視点です。';
+                : mode === 'doujin'
+                    ? '同人誌を作るサークルの人たちは「作品の視聴者・ファン」です。'
+                    : mode === 'market'
+                        ? 'フリマの出品者と買い手は「作品の視聴者・ファン」です。'
+                        : mode === 'sns'
+                            ? 'SNS で投稿・コメントする人たちは「作品の視聴者・ファン」です。'
+                            : 'あなたは「作品の視聴者・ファン」の視点です。';
             return `
 ⚠️ 情報アクセス制限（厳守）:
 ${intro}以下の情報階層を厳守すること。
@@ -1045,7 +1253,7 @@ ${intro}以下の情報階層を厳守すること。
 - 今後の展開・伏線の真相・隠された能力や正体
 - 設定上のみ存在し、まだ物語で描写されていない情報全般
 
-原則: 「設定資料に書いてある」≠「視聴者が知っている」。劇中で実際に描写されたかどうかだけが判断基準。
+原則: 「設定資料に書いてある」≠「視聴者が知っている」。劇中で実際に描写されたか、公式に公開されたか（PV・公式ビジュアル・インタビュー等）だけが判断基準。
 `;
         },
 
@@ -1178,7 +1386,7 @@ ${intro}以下の情報階層を厳守すること。
     // ═══════════════════════════════════════════════════════
 
     // 重置时**保留**的字段（API/系统配置/世界书/桌面布局/外部API/TTS）
-    _PRESERVED_KEYS: ['apiConfig', 'apiPresets', 'systemConfig', 'worldBooks', 'desktopLayout', 'widgets', 'imageApiConfig', 'imageApiPresets', 'imageModulePresets', 'novelaiSettings', 'ttsConfig', '_clockWidgetMigrated', 'videoApiConfig', 'videoApiPresets'],
+    _PRESERVED_KEYS: ['apiConfig', 'apiPresets', 'systemConfig', 'worldBooks', 'desktopLayout', 'widgets', 'imageApiConfig', 'imageApiPresets', 'imageModulePresets', 'artStylePool', 'novelaiSettings', 'ttsConfig', '_clockWidgetMigrated', 'videoApiConfig', 'videoApiPresets'],
     // ↑ 2026-08-07 大review B1 修：确认框承诺「API設定以外すべて」清除——聊天/生图预设、分板块绑定、
     //   NAI 面板参数都属于 API 设定，此前不在清单里会被静默清掉（承诺与行为的缝隙）。
     // ↑ 2026-08-09 videoApiPresets 补入：videoApiConfig 出现的清单都要跟着带上它的预设数组，否则清空全部数据时

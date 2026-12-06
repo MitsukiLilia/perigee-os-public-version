@@ -13,11 +13,11 @@ const Lofter = {
     // ========== 内部锁（in-flight guard）==========
     _genLock: null,                // 短文批量生成锁
     _chapterLock: null,            // 长篇章节生成锁
-    _lazyTagLock: {},              // 按 tag 的 lazy seed 锁
     _searchResults: null,          // 搜索结果池（不污染 articles）
 
     // ========== 4 类活跃 NPC type（其他 3 类静默过滤）==========
     LOFTER_ACTIVE_TYPES: ['fan_writer', 'fan_artist', 'cp_fan', 'info_station'],
+    INFO_STATION_PICK_RATE: 0.4,   // v2.305.0 不指定文章类型时、情报站入选的概率
 
     // ========== v2.171.0 长篇品质（月读机制并入）==========
     FULL_TEXT_WINDOW: 5,   // 长篇滑窗：最近 N 章全文、更早给摘要（原 3、对齐月读 5）
@@ -55,11 +55,8 @@ const Lofter = {
         this.bindEvents();
         this.render();
         // 首次进入 / articles 太少 → 自动 seed 一波（in-flight guard 防并发）
-        setTimeout(async () => {
-            await this._maybeSeedFirstTime();
-            // 短文 seed 后再尝试自动创建合集（如果合集池空 + 有合格 writers）
-            setTimeout(() => this._maybeAutoCreateCollection(), 1500);
-        }, 200);
+        // v2.306.1 不再进 Lofter 就自动开合集（她定：开合集走发布弹窗里的手动入口）
+        setTimeout(() => this._maybeSeedFirstTime(), 200);
     },
 
     // 首次种子：articles < 5 时自动调一次 batch 生成 15 篇短文
@@ -156,12 +153,13 @@ const Lofter = {
             myFavoritedArticleIds: [],
             myFootprintArticleIds: [],
             myReadLaterArticleIds: [],
+            myLikedCommentIds: [],           // 评论点赞：存 `文章id:评论id`（老存档读时给空数组）
+            subscribedCollectionAt: {},      // 合集订阅时间（合集 id → ts）：通知只列订阅之后的新章；老订阅没有记录时全列
             companionValues: {},
             hotTagInfo: {},
             notifications: { likes: [], comments: [], other: [] },
             settings: {
                 defaultViewMode: 'grid',         // 'grid' | 'list'
-                showInvalidArticles: true,
                 autoGenOnNewPlot: false,         // 仿 pixiv 同款独立开关
                 autoGenCount: 2,                 // 1-5、剧情更新触发时生成 N 篇
                 chapterLength: 'medium',         // v2.171.0 长篇每章篇幅（月读机制并入）short/medium/long
@@ -212,7 +210,7 @@ const Lofter = {
             },
             // ===== v2.171.0 月读文风并入（固定 id；老存档由 _ensureWritingStyleDefaults 补种）=====
             { id: 'lof_style_yq',       name: '细腻言情',   description: '情绪流、心理与感官描写为主、慢节奏', enabled: true,
-              rules: '以细腻的笔触铺陈人物的内心活动与情感流动，重视心理描写和感官细节（光线、气味、触感、神态）。节奏舒缓，给情绪留出呼吸的空间，让关系的推进通过细微的眼神、停顿、欲言又止来体现，而非直白交代。多用具体场景承载情绪，少用抽象议论。' },
+              rules: '以细腻的笔触铺陈人物的内心活动与情感流动，重视心理描写和感官细节。节奏舒缓，给情绪留出呼吸的空间，让关系的推进藏在细节里，而非直白交代。多用具体场景承载情绪，少用抽象议论。' },
             { id: 'lof_style_shuang',   name: '爽文快节奏', description: '强钩子、推进快、爽点密集', enabled: true,
               rules: '情节驱动，节奏明快，每一段都往前推进剧情。开篇即抛出钩子，冲突来得快、解决得利落，及时给到爽点与正反馈。对话简洁有力，少铺垫多动作，避免冗长环境描写拖慢节奏。章节结尾留悬念或翻盘，吊住读者往下读。' },
             { id: 'lof_style_gufeng',   name: '古风正剧',   description: '文白相间、群像权谋、克制内敛', enabled: true,
@@ -222,7 +220,7 @@ const Lofter = {
             { id: 'lof_style_suspense', name: '悬疑暗黑',   description: '压抑氛围、反转、信息控制', enabled: true,
               rules: '营造压抑、不安的氛围，节奏张弛有度。严格控制信息释放，通过悬念、误导与伏笔牵引读者，关键真相延后揭晓并安排反转。环境与心理描写服务于紧张感，多用短句与停顿制造压迫。基调偏冷峻阴郁，但不渲染血腥猎奇，张力来自未知与人心。' },
             { id: 'lof_style_healing',  name: '日常治愈',   description: '轻松生活流、低冲突、温暖', enabled: true,
-              rules: '轻松温暖的生活流叙事，低冲突、慢生活。聚焦日常的小确幸——一顿饭、一场雨、一句闲谈——从细节里生出暖意。语气亲切松弛，节奏舒缓，偶有小波澜也以温和方式化解。多写人与人之间的善意与陪伴，给读者放松、被治愈的感觉。' }
+              rules: '轻松温暖的生活流叙事，低冲突、慢生活。聚焦日常的小确幸，从细节里生出暖意，每章换不同的日常。语气亲切松弛，节奏舒缓，偶有小波澜也以温和方式化解。多写人与人之间的善意与陪伴，给读者放松、被治愈的感觉。' }
         ];
     },
 
@@ -244,6 +242,12 @@ const Lofter = {
         return styles.find(s => s.id === collection.writingStyleId) || null;
     },
 
+    // v2.305.0 内置文风改了措辞（删例词）：存档里的 rules 是整段复制进去的，只对「还等于旧默认值」的内置款换成新值
+    _LEGACY_STYLE_RULES: {
+        lof_style_yq: '以细腻的笔触铺陈人物的内心活动与情感流动，重视心理描写和感官细节（光线、气味、触感、神态）。节奏舒缓，给情绪留出呼吸的空间，让关系的推进通过细微的眼神、停顿、欲言又止来体现，而非直白交代。多用具体场景承载情绪，少用抽象议论。',
+        lof_style_healing: '轻松温暖的生活流叙事，低冲突、慢生活。聚焦日常的小确幸——一顿饭、一场雨、一句闲谈——从细节里生出暖意。语气亲切松弛，节奏舒缓，偶有小波澜也以温和方式化解。多写人与人之间的善意与陪伴，给读者放松、被治愈的感觉。'
+    },
+
     // v2.171.0 文风库迁移：老存档补种新增默认款 + 一次性搬运月读自定义文风（月读并入、文风全并）
     _ensureWritingStyleDefaults() {
         const ld = AppState.data.lofterData;
@@ -254,6 +258,14 @@ const Lofter = {
         // 1) 默认款按固定 id 补种（不覆盖用户已有同 id 款的 enabled 状态）
         this._getDefaultWritingStyles().forEach(def => {
             if (!styles.some(s => s.id === def.id)) { styles.push({ ...def }); changed = true; }
+        });
+        // 1b) 内置款措辞更新（v2.305.0）：只换还是旧默认值的条目
+        const defs = this._getDefaultWritingStyles();
+        styles.forEach(s => {
+            const legacy = this._LEGACY_STYLE_RULES[s.id];
+            if (!legacy || s.rules !== legacy) return;
+            const def = defs.find(d => d.id === s.id);
+            if (def && def.rules !== s.rules) { s.rules = def.rules; changed = true; }
         });
         // 2) 月读自定义文风一次性搬运（按 name 去重：月读内置 6 款与上面的默认款同名、自动跳过）
         if (!ld.yueduStylesMerged) {
@@ -333,7 +345,7 @@ const Lofter = {
 ✗ 严禁编造主角 / 配角的剧情进展、严禁说"主角刚经历 XX"
 ✗ 严禁引用"官方剧透""制作组放话""声优透露"等捏造的未来信息
 
-✓ 围绕 worldSetting / cp 设定写日常 / 角色短打 / 设定考据 / 创作 note / 卡文吐槽 / 摸鱼日记 等**非剧情向**内容
+✓ 围绕 worldSetting / cp 设定写日常、角色短打、设定考据等**非剧情向**内容
 ✓ 衍生同人剧情可以写、但必须明确标"if 线 / paro / 二创"、不当成正剧
 `
             };
@@ -360,10 +372,10 @@ const Lofter = {
 ✓ 讨论 / 分析 / 抠糖最新剧情（节点 ${latestNum}）及之前的内容
 ✓ 角色性格 / CP 关系基于已发生剧情的解读
 ✓ 设定考据（基于 worldSetting / officialInfo）
-✓ 创作 note / 卡文吐槽 / 摸鱼日记 / 角色立绘等**非剧情向**内容
+✓ 日常、角色短打等**非剧情向**内容
 ✓ 衍生同人剧情（明确标"if 线 / paro / 二创"、不当成正剧推测）
 
-宁可写日常 / 短打 / 创作 note、也不要编造未发生剧情。
+宁可写日常和短打，也不要编造未发生剧情。
 `
         };
     },
@@ -376,7 +388,7 @@ const Lofter = {
         let context = '';
 
         if (typeof Forum !== 'undefined' && Forum.getWorldContext) {
-            context = Forum.getWorldContext() || '';
+            context = Forum.getWorldContext({ audience: 'magazine' }) || '';   // v2.305.0 中性口径：不带论坛规则和「请生成讨论」，世界书/剧情/官方情报照旧
         } else if (AppState.data.broadcast?.worldSetting) {
             // fallback：Forum 不可用时退回原作世界观纯文本
             context += `【原作世界观】\n${AppState.data.broadcast.worldSetting}\n\n`;
@@ -504,6 +516,10 @@ const Lofter = {
         if (preferType) {
             const preferred = candidates.filter(f => f.type === preferType);
             if (preferred.length > 0) candidates = preferred;
+        } else if (Math.random() >= this.INFO_STATION_PICK_RATE) {
+            // v2.305.0 写手池小、按类型轮询时情报站几乎每次都出场 → 不指定类型时约四成概率让它入选
+            const rest = candidates.filter(f => f.type !== 'info_station');
+            if (rest.length > 0) candidates = rest;
         }
 
         // 按 type 多样性 pick（仿 _pickDiverseNpcs 同款）
@@ -528,11 +544,18 @@ const Lofter = {
 
     // 构造短文批量 prompt
     // userPrompt: 可选、用户给主题方向（compose modal textarea 输入）
-    _buildShortPrompt(npcs, userPrompt = null, typeInfo = null) {
+    // opts.plotSummary: 剧情更新触发时，刚播出的那一话（事实行、不当用户方向）
+    // opts.tagName / opts.tagTitles: tag 页补文（复用同一份提示词，只多一段「这批写在这个 tag 下」）
+    _buildShortPrompt(npcs, userPrompt = null, typeInfo = null, opts = {}) {
+        opts = opts || {};
         const worldCtx = this._getWorldContext();
         const plotGate = this._getPlotGate();
-        const cp = AppState.data.broadcast?.cpSettings || {};
         const recentArticles = (AppState.data.lofterData?.articles || []).slice(0, 30);
+        // v2.305.0 防剧透（发帖的人是看过已公开内容的粉丝）＋ 近期动向 ＋ 周边状态（复用微博的三态判断）
+        const accessRule = (Utils.PROMPTS && Utils.PROMPTS.infoAccessRule) ? Utils.PROMPTS.infoAccessRule('sns') : '';
+        const eventCtx = (typeof Utils.getEventContextPrompt === 'function') ? (Utils.getEventContextPrompt(5) || '') : '';
+        const merchGate = (typeof Weibo !== 'undefined' && Weibo._getMerchGate) ? (Weibo._getMerchGate().promptGateText || '') : '';
+        const plotLine = opts.plotSummary ? `\n【刚播出的一话】${String(opts.plotSummary).slice(0, 200)}\n` : '';
 
         // 每个 NPC 最近发文 dedup（避免反复发同主题）
         const recentByNpc = new Map();
@@ -547,14 +570,15 @@ const Lofter = {
         const npcLines = npcs.map((n, i) => {
             const tag = `[N${i + 1}]`;
             const styleNote = n.writingStyle ? ` | 文风：${String(n.writingStyle).slice(0, 80)}` : '';
-            const head = `${tag} ${n.name} (@${n.handle || 'user_' + i}) | type=${n.type} | 简介：${n.bio || '（无）'} | 偏好：${(n.contentTags || []).join('、') || '（无）'}${styleNote}`;
+            const tagsArr = Array.isArray(n.contentTags) ? n.contentTags : [];
+            const head = `${tag} ${n.name} (@${n.handle || 'user_' + i}) | type=${n.type} | 简介：${n.bio || '（无）'} | 偏好：${tagsArr.join('、') || '（无）'}${styleNote}`;
             const recent = recentByNpc.get(n.id);
             if (!recent || recent.length === 0) return head;
             return head + '\n' + recent.map(r => `    └ 最近发过：${r.content}`).join('\n');
         }).join('\n\n');
 
         const userPromptBlock = userPrompt
-            ? `\n【用户给的主题方向（最高优先级、本次生成所有篇都按这个方向倾斜）】\n${userPrompt}\n↑ 各 NPC 仍按 type 画像写、但内容主题 / 情绪 / 氛围都向这个方向靠拢（如 "刀子文学" → 写虐 / 离别 / 误解 / 不可挽回；"病名为爱" → 写病态依恋 / 失控；"久别重逢" → 写重逢瞬间的复杂情绪 等）。\n`
+            ? `\n【用户给的主题方向（最高优先级、本次生成所有篇都按这个方向倾斜）】\n${userPrompt}\n↑ 各作者仍按自己的画像写，但主题、情绪、氛围都向这个方向靠拢。\n`
             : '';
 
         // v2.82.0 用户显式指定文章类型（手动单篇 compose、批量 seed 不传 = 百花齐放）
@@ -562,14 +586,25 @@ const Lofter = {
             ? `\n【用户指定文章类型（本篇必须是这个形态、优先级高于 NPC 画像默认行为）：${typeInfo.label}】\n${typeInfo.desc}\n↑ 即便被挑中的 NPC 平时偏别的方向、这一篇也要按「${typeInfo.label}」来写、TYPE 字段相应填 ${typeInfo.baseType}。\n`
             : '';
 
-        const system = `你是中国 lofter 平台的同人创作者，正在发布你的新作或创作动态。
+        // v2.305.0 tag 页补文：复用本提示词，只多一段 tag 要求和这个 tag 下已有的文（防撞梗）
+        const tagTitles = (opts.tagTitles || []).filter(Boolean).slice(0, 8);
+        const tagBlock = opts.tagName
+            ? `\n【这批写在标签「${opts.tagName}」下】\n每篇内容都和这个标签有关，TAGS 里都带上「${opts.tagName}」。${tagTitles.length ? `\n这个标签下已经有的文（不要撞同一个点）：\n${tagTitles.map(t => '- ' + t).join('\n')}` : ''}\n`
+            : '';
 
-【你的定位 — 先是作者，其次才是粉丝】
-你的首要任务是**写出文笔在线、角色还原的好内容**。你首先是一个「会写东西的作者」，把注意力放在作品本身——把人物写活、把情绪写到位、把那个瞬间写得有质感、有呼吸感。粉丝式的日常情绪（拖稿、卡文、嗑到糖、半夜不睡）是给作品做包装的调味，不要喧宾夺主，更不要让一篇沦为纯粹的碎碎念。
+        const system = `你在模拟中国 lofter 平台上的几位不同的同人作者，下方列表里每人发布一篇新作或创作动态。
+
+【作者的定位 — 先是作者，其次才是粉丝】
+每位作者的首要任务是写出文笔在线、角色还原的好内容：把人物写活、把情绪写到位、把那个瞬间写准。粉丝式的日常情绪只是作品的包装，不要喧宾夺主，更不要让一篇沦为纯粹的碎碎念（用户指定了文章类型时以用户为准）。
 动笔前，先在心里过一遍：这个角色是什么性格、此刻在什么情境、ta 会怎么想、会怎么说话——想清楚了再落笔。宁可慢，也要像。
 
+【同一批要像不同的人写的】
+- 列表里是不同的人：有个人文风的照各自文风写，没有的按简介和偏好拉开口吻
+- 同一批各篇的开头和收尾不要用同一种写法
+- 各自选一个小切口，不要扎堆同一话题；同一作者不要跟上方「最近发过」重复主题
+
 【角色还原 — 最高优先级】
-你笔下出现的角色（无论原作角色还是世界观里的原创角色），都必须符合 ta 在下方世界观 / 世界书里的设定：
+笔下出现的角色（无论原作角色还是世界观里的原创角色），都必须符合 ta 在下方世界观 / 世界书里的设定：
 - 性格、价值观、行为逻辑要对得上 ta 的人设，不要写成另一个人
 - 说话的语气、用词、节奏、口癖要像 ta 本人，而不是「一个角色在念台词」
 - 角色之间的关系、相处模式、称呼要符合设定里的关系
@@ -578,57 +613,47 @@ const Lofter = {
 
 【世界观】
 ${worldCtx || '（未设定）'}
+${accessRule}${eventCtx}${merchGate}${plotLine}
 ${plotGate.promptGateText}
 
 【生态底色 — lofter 不是微博】
 - lofter 是中文同人圈的创作主战场（不是广场）：节奏更慢、内容更深、文 / 图为主
-- 创作者心态：写完一篇会糟糕又会兴奋、读者评论很重要、嗑到了会激动
-- 允许活人情绪：拖稿心虚 / 卡文焦虑 / 灵感来了 / 收到糖暴击 / 创作低潮 / 摸鱼日记 / 半夜不睡
-- 不是营销号 / 不是创作教程 / 不是 AI 总结、是真实创作者随手发
+- 是真实创作者随手发，不是营销号、创作教程或 AI 总结；作者也是活人，可以带一两句自己的状态，但不抢作品的位置
 
 【按 NPC type 的内容画像】
-- fan_writer  — **写文为主、这是重点**：尽量发出一段真正的同人正文 / 片段（有场景、有对白、有情绪推进、角色写得像 ta 本人），而不只是谈"我在写"。写作笔记 / 自宣（不必每次）/ 角色分析 / 改三遍开头碎碎念 / 卡文丧 / 灵感暴击可作点缀。允许长一些（300-800 字）、把角色写像与文笔写稳放在第一位
-- fan_artist  — 发图为主：草稿心得 / 摸鱼日记 / 角色立绘 / 画废了 / 只放局部 / 配图描述。允许文字非常简短（几十字够了）
-- cp_fan      — 短打抠糖 / 糖点逐句分析 / 新粉求补课 / 整理粮单 / 接力安利。允许激动但不像营销号、**允许极轻度阴阳对家 CP**（不指向具体真人、不超一两句）
-- info_station — 情报整理 / 周边介绍 / 设定考据 / 翻译杂志摘要 / 官方放出的截图描述。客观陈述、不掺感情
+- fan_writer  — 写文为主：尽量发出一段真正的同人正文 / 片段（有场景、有对白、有情绪推进、角色写得像 ta 本人），而不只是谈「我在写」。写作笔记、自宣、角色分析可作点缀。允许长一些（300-800 字）、把角色写像与文笔写稳放在第一位
+- fan_artist  — 发图为主，文字可以非常简短（几十字够了）
+- cp_fan      — 抠糖、逐句分析糖点、安利、整理粮单。允许激动但不像营销号、允许极轻度阴阳对家 CP（不指向具体真人、不超一两句）
+- info_station — 情报整理、设定考据。客观陈述、不掺感情
 
-【中文同人圈常见的"梗 / 题材"调调 — 给你一种参考画像、不是清单】
-中文同人圈喜欢的题材有它独特的"调调"。比如**巧思系**会拿一个具体的物件 / 场景做切口（捡手机、共感娃娃、史密斯夫妇、掉马甲、变小、xx 喂养手册、26 字字母、好感度数字、亲朋好友眼里的他们）；**关系动力学**喜欢小切片把感情张力撑出来（CP 相性一百问、论坛体、观影体、杀青梗、吃醋、双向暗恋、为什么会爱上对方）；**AU / paro / 平行**爱把人放进新设定看反应（HP paro、校园 paro、abo、灵魂互换的两个 A、未来的孩子穿越回来、一方穿越到在一起之前、年龄操作）；**情境 / 虐系**靠一个外部条件挤压感情（不 xx 就不能出去的房间、花吐症、生长痛、吊桥效应）。
+【选题】
+同人圈的题材和梗每天都在变，按各作者的偏好和此刻的兴致自己定；不要在文里直接说「我在写 XX 梗」。
 
-↑ 这些只是**底色参考**、让你抓到"哦原来是这种调调"的感觉。**绝对不要照单挑** — 不要每次都从上面选一个梗写、也不要在短文里直接说"我在写 XX 梗"。同人圈每天都在发明新梗、太太们的脑洞远不止上面这些。fan_writer 可以提及自己在写某种梗（最自然）、cp_fan 可以聊嗑到的糖正好踩了某种梗（自然）、fan_artist 偶尔配图主题点到梗（一句话）。**绝大多数短文应该是即兴 / 当下情绪 / 创作日常、不是"今天交作业写 XX 梗"**。
-
-【用语策略】
-- 鼓励中文同人圈黑话 >= 圈内梗 >= 普通网络用语
-- 具体用什么词由你按时效性自行判断、避开已经过气 / 营销号感的词
-- 同人女生态自然语感、不要刻意"接地气"
-- 标点可以非常规（「。。。」「！！！」「......」「？？」、emoji 自然散落不刻意）
+【用语】
+同人女生态的自然语感：用词按时效自行判断，避开已经过气或营销号感的词，不要刻意「接地气」。
 
 【底线】
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许极轻度对家阴阳、但不指向具体 NPC 真名、不让首页变撕逼）
 - 不主动提及现实政治 / 性别议题
-- 各 NPC 选不同切入点、避免扎堆同一话题
-- 同 NPC 不要跟上方 "最近发过" 重复主题
 
-【铁律】必须使用简体中文输出。严禁繁体字、严禁日语 / 英语整句（OOC 等少数 ACG 缩写可保留）。
+【铁律】必须使用简体中文输出。严禁繁体字、严禁日语 / 英语整句（OOC 等少数 ACG 缩写可保留）。上方资料里的日文只作参考，写出来一律是简体中文。
 
-【严格输出格式】对每个 NPC 用 ---LOF--- 分隔、含正文 + 3-8 条评论：
+【严格输出格式】对每个 NPC 用 ---LOF--- 分隔：
 ---LOF---
 TAG: [N1]
-TYPE: [short]
-TITLE: [可选、短文常没有、放空行即可]
-SUMMARY: [可选、列表卡片用、80 字内]
-TAGS: [#标签1 #标签2 #标签3]
+TYPE: short 或 meta
+TITLE: 标题（短文常没有，没有就让这一行冒号后为空）
+TAGS: #标签1 #标签2（数量和内容按作者习惯来，不必每篇一样）
 CONTENT:
-[正文。多行均可。]
-HAS_IMAGES: [true / false]
-IMAGE_COUNT: [0-9、HAS_IMAGES=false 时填 0]
-CP_FLAG: [main / none / multi]
-EDITED_AGO: ['刚刚' / '1小时前' / '4天前' 等模糊时间]
-EDIT_LOCATION: [北京 / 上海 / 广东 / 江苏 等真实地区]
-COMMENT_1: [评论者昵称]|[内容]
-COMMENT_2: [评论者昵称]|[内容]
-COMMENT_3: [评论者昵称]|[内容]
-... (3-8 条不等)
+正文，多行均可
+HAS_IMAGES: true 或 false
+IMAGE_COUNT: 0-9（HAS_IMAGES 为 false 时填 0）
+CP_FLAG: main / none / multi
+EDITED_AGO: 模糊时间（刚刚 / 1小时前 / 4天前 这类）
+EDIT_LOCATION: 一个真实的省份或城市
+COMMENT_1: 评论者昵称|内容
+COMMENT_2: 评论者昵称|内容
+...（评论 0-8 条，跟着这篇的热度和内容来；评论者昵称不要和作者重名）
 ---LOF---
 TAG: [N2]
 ...
@@ -637,7 +662,7 @@ TAG: [N2]
 
         // user：本次具体任务（NPC 列表 + 用户方向 + 触发）—— 动态部分放 user message
         const user = `按下方 NPC 列表，为每个 NPC 各写 1 篇短文 / 杂谈，共 ${npcs.length} 篇。
-${userPromptBlock}${articleTypeBlock}
+${userPromptBlock}${articleTypeBlock}${tagBlock}
 【NPC 列表（按 TAG 顺序生成、每 NPC 1 篇）】
 ${npcLines}
 
@@ -647,41 +672,55 @@ ${npcLines}
     },
 
     // 解析 ---LOF--- 分隔块
+    // v2.305.0：冒号后只吃空格不吃换行（字段留空不再抓下一行）；认全角冒号/竖线、外层方括号；tag 按 # 切（允许带空格的 tag）
+    _lofField(block, key) {
+        const m = block.match(new RegExp('^\\**[ \\t]*' + key + '[ \\t]*\\**[ \\t]*[:：][ \\t]*\\**[ \\t]*(.*)$', 'im'));
+        if (!m) return null;
+        const v = m[1].trim().replace(/^\[\s*([\s\S]*?)\s*\]$/, '$1').replace(/^['"‘“]+|['"’”]+$/g, '').trim();
+        if (!v || /^(无|無|none|null|n\/a|空|（无）|\(无\))$/i.test(v)) return null;
+        return v;
+    },
+
+    _parseLofterTags(raw) {
+        if (!raw) return [];
+        const parts = raw.includes('#') ? raw.split('#') : raw.split(/[\s、,，]+/);
+        return parts.map(t => t.trim().replace(/^[\[【]+|[\]】]+$/g, '').trim()).filter(Boolean).slice(0, 6);
+    },
+
     _parseLofterBatch(raw, npcs) {
         if (!raw) return [];
         const blocks = raw.split(/---\s*LOF\s*---/i).map(s => s.trim()).filter(Boolean);
         const result = [];
         for (const block of blocks) {
-            const tagMatch = block.match(/TAG:\s*\[?N(\d+)\]?/i);
+            const tagMatch = block.match(/TAG[ \t]*[:：][ \t]*\[?N(\d+)\]?/i);
             if (!tagMatch) continue;
             const idx = parseInt(tagMatch[1], 10) - 1;
             const npc = npcs[idx];
             if (!npc) continue;
 
-            const typeRaw = (block.match(/^TYPE:\s*(short|meta|long)/im) || [])[1]?.toLowerCase();
-            const articleType = (typeRaw === 'meta' ? 'meta' : 'short'); // long 走单独路径、batch 阶段只 short / meta
-            const title = (block.match(/^TITLE:\s*(.+)$/m) || [])[1]?.trim() || null;
-            const summary = (block.match(/^SUMMARY:\s*([\s\S]*?)(?=\n[A-Z_]+:)/m) || [])[1]?.trim() || null;
-            const tagsRaw = (block.match(/^TAGS:\s*(.+)$/m) || [])[1]?.trim() || '';
-            const tags = tagsRaw.split(/\s+/).map(t => t.replace(/^#/, '').trim()).filter(Boolean).slice(0, 6);
-            const contentMatch = block.match(/CONTENT:\s*([\s\S]*?)(?=\nHAS_IMAGES:|\nCOMMENT_\d|\nIMAGE_COUNT:|\nCP_FLAG:|\nEDITED_AGO:|\nEDIT_LOCATION:|$)/i);
+            const typeRaw = (this._lofField(block, 'TYPE') || '').toLowerCase();
+            const articleType = /^meta/.test(typeRaw) ? 'meta' : 'short'; // long 走单独路径、batch 阶段只 short / meta
+            const title = this._lofField(block, 'TITLE');
+            const summary = this._lofField(block, 'SUMMARY');   // v2.305.0 格式里已不要求；老格式输出仍兼容
+            const tags = this._parseLofterTags(this._lofField(block, 'TAGS') || '');
+            const contentMatch = block.match(/CONTENT[ \t]*[:：][ \t]*([\s\S]*?)(?=\n\s*\**\s*(?:HAS_IMAGES|COMMENT_\d+|IMAGE_COUNT|CP_FLAG|EDITED_AGO|EDIT_LOCATION)\s*\**\s*[:：]|$)/i);
             const content = contentMatch ? contentMatch[1].trim() : '';
-            if (!content || content.length < 5) continue;
+            if (!content) continue;
 
-            const hasImagesRaw = (block.match(/^HAS_IMAGES:\s*(true|false)/im) || [])[1]?.toLowerCase();
-            const hasImages = hasImagesRaw === 'true' || npc.type === 'fan_artist';
-            const imageCount = parseInt((block.match(/^IMAGE_COUNT:\s*(\d+)/im) || [])[1] || (hasImages ? '1' : '0'), 10);
-            const cpFlagRaw = (block.match(/^CP_FLAG:\s*(main|none|multi)/im) || [])[1]?.toLowerCase();
+            const hasImagesRaw = (this._lofField(block, 'HAS_IMAGES') || '').toLowerCase();
+            const hasImages = /^true/.test(hasImagesRaw) || npc.type === 'fan_artist';
+            const imageCount = parseInt((this._lofField(block, 'IMAGE_COUNT') || '').match(/\d+/)?.[0] || (hasImages ? '1' : '0'), 10);
+            const cpFlagRaw = ((this._lofField(block, 'CP_FLAG') || '').toLowerCase().match(/^(main|none|multi)/) || [])[1];
             const cpFlag = cpFlagRaw || 'none';
-            const editedAgo = (block.match(/^EDITED_AGO:\s*(.+)$/m) || [])[1]?.trim() || '刚刚';
-            const editLocation = (block.match(/^EDIT_LOCATION:\s*(.+)$/m) || [])[1]?.trim() || '';
+            const editedAgo = this._lofField(block, 'EDITED_AGO') || '刚刚';
+            const editLocation = this._lofField(block, 'EDIT_LOCATION') || '';
 
-            // COMMENT_N 解析
+            // COMMENT_N 解析（半角/全角竖线、全角冒号）
             const comments = [];
-            const commentRe = /^COMMENT_\d+:\s*(.+?)\|(.+)$/mg;
+            const commentRe = /^\**[ \t]*COMMENT_\d+[ \t]*\**[ \t]*[:：][ \t]*(.+?)[|｜](.+)$/mg;
             let cm;
             while ((cm = commentRe.exec(block)) !== null) {
-                const author = cm[1].trim();
+                const author = cm[1].replace(/\*/g, '').trim();
                 const text = cm[2].trim();
                 if (!author || !text) continue;
                 comments.push({ author, content: text });
@@ -755,7 +794,8 @@ ${npcLines}
 
     // 批量生成入口（in-flight guard、共用 weibo apiOverride）
     // userPrompt: 可选、用户给 NPC 的主题方向（compose modal 输入、留空 = 自由发挥）
-    async _generateLofterShorts(count = 6, userPrompt = null, articleType = null, writerId = null) {
+    // opts.plotSummary（v2.305.0）：剧情更新触发时刚播出的一话，作为事实行给模型（不当用户方向）
+    async _generateLofterShorts(count = 6, userPrompt = null, articleType = null, writerId = null, opts = null) {
         if (this._genLock) {
             Utils.showToast(I18n.t('lofter.toast_gen_in_progress', '正在生成中、请稍候'));
             return [];
@@ -786,7 +826,7 @@ ${npcLines}
 
         this._genLock = Date.now();
         try {
-            const { system, user } = this._buildShortPrompt(npcs, userPrompt, typeInfo);
+            const { system, user } = this._buildShortPrompt(npcs, userPrompt, typeInfo, opts || {});
             const raw = await this._callLLM(user, system);
             const parsedBlocks = this._parseLofterBatch(raw, npcs);
             if (parsedBlocks.length === 0) {
@@ -823,6 +863,44 @@ ${npcLines}
     // 收口：转发 Utils.escapeHtml；String(s) 保留原 null→"null" 行为
     _escapeHtml(s) {
         return Utils.escapeHtml(String(s));
+    },
+
+    // 拼进单引号 onclick JS 字符串的值：先做 JS 字符串转义（\ ' 换行），再做 HTML 实体转义（属性值层）。
+    // 只做 HTML 转义不够：&#39; 在属性解码后会变回 '，提前结束 JS 字符串。
+    _jsAttr(s) {
+        const js = String(s == null ? '' : s)
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'")
+            .replace(/\r?\n|\r|\u2028|\u2029/g, '\\n');
+        return Utils.escapeHtml(js);
+    },
+
+    // 复制到剪贴板 + 轻提示（分享按钮用；不支持剪贴板的环境给失败提示）
+    async _copyText(text) {
+        try {
+            if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('no clipboard');
+            await navigator.clipboard.writeText(text);
+            Utils.showToast(I18n.t('lofter.toast_share_copied', '已复制，快去分享给朋友吧'), 2000);
+            return true;
+        } catch (e) {
+            Utils.showToast(I18n.t('lofter.toast_share_copy_failed', '复制失败，请稍后再试'), 2000);
+            return false;
+        }
+    },
+
+    // 分享文字：只带标题和作者（不复制全文）
+    _shareTextForArticle(article) {
+        const author = this._resolveAuthorDisplay(article).name;
+        const title = article.title || String(article.content || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+        return I18n.t('lofter.share_text_article', { title, author });
+    },
+    _shareTextForTag(tagName) {
+        return I18n.t('lofter.share_text_tag', { tag: tagName });
+    },
+    _shareTextForCollection(collection) {
+        const author = this._getCollectionAuthor(collection);
+        const name = author?.name || I18n.t('lofter.deleted_author', '已注销作者');
+        return I18n.t('lofter.share_text_collection', { title: collection.name || '', author: name });
     },
 
     _formatTime(ts) {
@@ -1379,7 +1457,7 @@ ${npcLines}
                             <span class="lof-card-author-name">${this._escapeHtml(author.name)}</span>
                         </div>
                         <div class="lof-card-stats">
-                            <span class="lof-act-like ${heartsLiked ? 'liked' : ''}">
+                            <span class="lof-act-like ${heartsLiked ? 'liked' : ''}" role="button" onclick="event.stopPropagation();Lofter._toggleCardLike('${this._jsAttr(article.id)}', this)">
                                 <svg viewBox="0 0 24 24" width="14" height="14" fill="${heartsLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
                                 <span>${hearts}</span>
                             </span>
@@ -1511,7 +1589,7 @@ ${npcLines}
                     <span class="lof-detail-author-name">${this._escapeHtml(author.name)}</span>
                 </div>
                 ${npc ? `<button class="lof-detail-follow-btn ${isFollowed ? 'followed' : ''}" data-npc-id="${npc.id}">${followBtnLabel}</button>` : ''}
-                <button class="lof-detail-share-btn" aria-label="share">
+                <button class="lof-detail-share-btn" id="lofDetailShare" aria-label="share">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
                 </button>
                 <button class="lof-detail-share-btn" id="lofDetailMore" aria-label="more">
@@ -1597,6 +1675,8 @@ ${npcLines}
             Utils.showToast(I18n.t('lofter.del_done', '已删除、不再展示'), 2500);
             this.render();
         };
+        const shareBtn = document.getElementById('lofDetailShare');
+        if (shareBtn) shareBtn.onclick = () => this._copyText(this._shareTextForArticle(article));
         const favBtn = document.getElementById('lofDetailFav');
         if (favBtn) favBtn.onclick = () => this._handleArticleFavorite(articleId);
         const likeBtn = document.getElementById('lofDetailLikeBtn');
@@ -1644,6 +1724,17 @@ ${npcLines}
         const commentTreeWrap = document.getElementById('lofCommentTreeWrap');
         if (commentTreeWrap) {
             commentTreeWrap.onclick = (e) => {
+                // 心形：评论点赞（就地刷新评论树，不重开详情页）
+                const likeEl = e.target.closest('.lof-comment-like');
+                if (likeEl) {
+                    const cRow = likeEl.closest('.lof-comment-row[data-comment-id]');
+                    if (cRow && this._toggleCommentLike(articleId, cRow.dataset.commentId) !== null) {
+                        this._refreshArticleDetailComments(articleId);
+                    }
+                    return;
+                }
+                // 只有头像和名字触发；点正文、时间、心形不跳
+                if (!e.target.closest('.lof-comment-avatar, .lof-comment-name')) return;
                 const row = e.target.closest('.lof-comment-row[data-npc-id]');
                 if (row) this.openAuthorProfile(row.dataset.npcId);
             };
@@ -1686,9 +1777,13 @@ ${npcLines}
         const fan = (!isMine && comment.fromNpcId)
             ? (AppState.data.weiboData?.fanFriends || []).find(f => f.id === comment.fromNpcId)
             : null;
-        const name = isMine ? this._myNickname() : (fan?.name || comment.author || I18n.t('lofter.deleted_user', '已注销用户'));
+        // v2.305.0 有 npcId 却查不到人 = 已删号：博主回复显示「已注销作者」、不挂徽章（和文章头一致，不露原名）
+        const goneAuthor = !isMine && comment.isOpReply && !!comment.fromNpcId && !fan;
+        const name = isMine ? this._myNickname()
+            : goneAuthor ? I18n.t('lofter.deleted_author', '已注销作者')
+            : (fan?.name || comment.author || I18n.t('lofter.deleted_user', '已注销用户'));
         const colorBg = isMine ? '#1abc9c' : (fan?.avatarColor || this._colorFromString(name));
-        const opBadge = comment.isOpReply
+        const opBadge = (comment.isOpReply && !goneAuthor)
             ? `<span class="lof-comment-op-badge">${I18n.t('lofter.comment_op_badge', '博主')}</span>`
             : '';
         const isLoading = !!comment._loading;
@@ -1697,13 +1792,13 @@ ${npcLines}
         const footHtml = isLoading ? '' : `
                     <div class="lof-comment-foot">
                         <span class="lof-comment-time">${this._formatTime(comment.createdAt)}</span>
-                        <span class="lof-comment-like">
-                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+                        <span class="lof-comment-like${comment.liked ? ' liked' : ''}" role="button">
+                            <svg viewBox="0 0 24 24" width="13" height="13" fill="${comment.liked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
                             ${comment.likes > 0 ? `<span>${comment.likes}</span>` : ''}
                         </span>
                     </div>`;
         return `
-            <div class="${rowCls}" data-depth="${depth}"${fan ? ` data-npc-id="${fan.id}"` : ''}>
+            <div class="${rowCls}" data-depth="${depth}"${comment.id ? ` data-comment-id="${this._escapeHtml(comment.id)}"` : ''}${fan ? ` data-npc-id="${fan.id}"` : ''}>
                 <div class="lof-comment-avatar" style="background:${colorBg}">${(name || '?')[0]}</div>
                 <div class="lof-comment-body">
                     <div class="lof-comment-head">
@@ -1754,6 +1849,7 @@ ${npcLines}
             replyToCommentId: c.replyToCommentId || null,
             isOpReply: !!c.isOpReply,
             from: c.from || null,
+            liked: !!c.id && this._isCommentLiked(article.id, c.id),
             _loading: !!c._loading
         }));
     },
@@ -1775,10 +1871,11 @@ ${npcLines}
         const allComments = this._buildCommentRenderList(article);
         const treeWrap = node.querySelector('#lofCommentTreeWrap');
         if (treeWrap) treeWrap.innerHTML = this._commentTreeOrEmptyHtml(allComments);
+        const realCount = allComments.filter(c => !c._loading).length;   // v2.305.0 生成中的占位不算评论数
         const countTop = node.querySelector('.lof-detail-comment-count');
-        if (countTop) countTop.textContent = `(${allComments.length})`;
+        if (countTop) countTop.textContent = `(${realCount})`;
         const countBottom = node.querySelector('#lofCommentCountBottom');
-        if (countBottom) countBottom.textContent = String(allComments.length);
+        if (countBottom) countBottom.textContent = String(realCount);
     },
 
     // 提交输入区禁用态（并发锁的可见反馈；元素可能已经随详情页关闭而不存在，逐个判空）
@@ -1841,7 +1938,8 @@ ${npcLines}
         const npc = article.authorNpcId
             ? (AppState.data.weiboData?.fanFriends || []).find(f => f.id === article.authorNpcId)
             : null;
-        // 已注销作者（无 npc、也无笔名可用）不回复评论 —— 维持「已注销作者」的沉浸感，不能凭空复活回复
+        // 已注销作者不回复评论 —— 维持「已注销作者」的沉浸感，不能凭空复活回复
+        if (article.authorNpcId && !npc) return;   // v2.305.0 有 id 却查不到人 = 已删号（文章上还留着原名，不能拿来回复）
         if (!npc && !article.authorName) return;
 
         const loadingReply = {
@@ -1886,20 +1984,37 @@ ${npcLines}
         this._refreshArticleDetailComments(articleId);
     },
 
-    // prompt：NPC 作者人设（bio/contentTags/writingStyle 已有字段）+ 文章标题/标签 + 玩家评论原文
-    // 不塞具体网络梗词清单，让模型自己发挥同人圈太太回评论的口吻
+    // prompt：NPC 作者人设 + 自己这篇（标题/标签/正文摘录/所在合集）+ 玩家评论原文
+    // 不塞具体网络梗词清单；语气按人设和账号类型来（v2.305.0 去掉「太太、语气亲切」的一刀切）
     _generateLofterCommentReply(npc, article, playerCommentText) {
+        const typeLabel = npc ? this._writerTypeLabel(npc.type) : '';
         const authorDesc = npc
-            ? `你是中文 lofter 平台的同人作者「${npc.name}」。${npc.bio ? '简介：' + npc.bio + '。' : ''}${(npc.contentTags || []).length ? '常写主题：' + npc.contentTags.join('、') + '。' : ''}${npc.writingStyle ? '你的写作风格：' + String(npc.writingStyle).slice(0, 80) + '。' : ''}`
+            ? `你是中文 lofter 平台的同人作者「${npc.name}」${typeLabel ? `（${typeLabel}）` : ''}。${npc.bio ? '简介：' + npc.bio + '。' : ''}${(Array.isArray(npc.contentTags) && npc.contentTags.length) ? '常写主题：' + npc.contentTags.join('、') + '。' : ''}${npc.writingStyle ? '你的写作风格：' + String(npc.writingStyle).slice(0, 80) + '。' : ''}`
             : `你是中文 lofter 平台的同人作者「${article.authorName}」。`;
-        const titleLine = article.title ? `你刚发的这篇文章标题是《${article.title}》。` : '';
+        const titleLine = article.title ? `你发的这篇标题是《${article.title}》。` : '';
         const tagsLine = (article.tags && article.tags.length) ? `标签：${article.tags.join('、')}。` : '';
-        const prompt = `${authorDesc}${titleLine}${tagsLine}
-一位读者在你这篇文章下面留言：「${playerCommentText.slice(0, 200)}」
-请以同人圈太太回复读者评论的口吻，生成一句 5-40 字的自然回复，语气亲切、贴合你的人设与这篇文章的调性。
+        const collection = article.collectionId
+            ? (AppState.data.lofterData?.collections || []).find(c => c.id === article.collectionId)
+            : null;
+        const colLine = collection
+            ? `这是你的连载合集「${collection.name}」的第 ${article.chapterNum || '?'} 章${collection.status === 'finished' ? '（合集正篇已完结）' : ''}。`
+            : '';
+        const body = String(article.content || '');
+        const excerpt = article.synopsis
+            ? `${article.synopsis}\n……\n${body.slice(-200)}`
+            : body.slice(0, 380);
+        const prompt = `${authorDesc}${titleLine}${tagsLine}${colLine}
+你这篇写的内容（摘录）：
+${excerpt}
+
+一位读者在这篇下面留言：「${String(playerCommentText || '').slice(0, 200)}」
+以你本人的身份回复这条评论：语气、冷热和长短按你的简介和账号类型来，可以接读者提到的具体内容；开头不要套固定的客套话。回复里不要把还没公开的剧情当成已经发生的事。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
 直接输出回复文字、不要引号、不要 prefix。`;
-        return this._callLLM(prompt);
+        return this._callLLM(prompt).then(r => String(r || '').trim()
+            .replace(/^[^\n：:]{1,20}[：:]\s*/, m => (npc && m.includes(npc.name)) || m.includes(article.authorName || '\u0000') ? '' : m)
+            .replace(/^「([^「」]*)」$/, '$1').replace(/^"([^"]*)"$/, '$1').replace(/^“([^“”]*)”$/, '$1')
+            .trim());
     },
 
     // ========== 合集悬浮卡（详情页用、Phase 3 collection schema 落地）==========
@@ -1945,29 +2060,83 @@ ${npcLines}
         Utils.saveData();
     },
 
-    _handleArticleLike(articleId) {
+    // 文章点赞的数据切换（详情页底栏和卡片心形共用）；返回切换后是否已赞，文章不存在返回 null
+    _toggleArticleLikeData(articleId) {
         const ld = AppState.data.lofterData;
-        if (!ld) return;
+        if (!ld) return null;
         ld.myLikedArticleIds = ld.myLikedArticleIds || [];
         const article = (ld.articles || []).find(a => a.id === articleId);
-        if (!article) return;
+        if (!article) return null;
         article.stats = article.stats || { hearts: 0, favorites: 0, comments: 0 };
         const idx = ld.myLikedArticleIds.indexOf(articleId);
+        let liked;
         if (idx >= 0) {
             ld.myLikedArticleIds.splice(idx, 1);
-            article.stats.hearts = Math.max(0, article.stats.hearts - 1);
+            article.stats.hearts = Math.max(0, (article.stats.hearts || 0) - 1);
+            liked = false;
         } else {
             ld.myLikedArticleIds.push(articleId);
-            article.stats.hearts++;
+            article.stats.hearts = (article.stats.hearts || 0) + 1;
             // 累计陪伴值（用户对 tag 互动）
+            ld.companionValues = ld.companionValues || {};
             (article.tags || []).forEach(t => {
                 ld.companionValues[t] = (ld.companionValues[t] || 0) + 2;
             });
+            liked = true;
         }
         Utils.saveData();
+        return liked;
+    },
+
+    _handleArticleLike(articleId) {
+        if (this._toggleArticleLikeData(articleId) === null) return;
         // 重渲染详情页
         this._closeSubScreen('lofArticleDetailSubScreen');
         this.openArticleDetail(articleId);
+    },
+
+    // 卡片右下角心形：直接点赞/取消，不进详情；就地改这一个心形（不重画列表、不丢滚动位置）
+    _toggleCardLike(articleId, el) {
+        const liked = this._toggleArticleLikeData(articleId);
+        if (liked === null) return;
+        if (!el) return;
+        const article = (AppState.data.lofterData.articles || []).find(a => a.id === articleId);
+        el.classList.toggle('liked', liked);
+        const svg = el.querySelector && el.querySelector('svg');
+        if (svg) svg.setAttribute('fill', liked ? 'currentColor' : 'none');
+        const num = el.querySelector && el.querySelector('span');
+        if (num) num.textContent = String(article?.stats?.hearts || 0);
+    },
+
+    // 评论点赞：心形能点、数字跟着变、状态存在 myLikedCommentIds（`文章id:评论id`）
+    _commentLikeKey(articleId, commentId) {
+        return `${articleId}:${commentId}`;
+    },
+    _isCommentLiked(articleId, commentId) {
+        const ids = AppState.data.lofterData?.myLikedCommentIds;
+        return Array.isArray(ids) && ids.includes(this._commentLikeKey(articleId, commentId));
+    },
+    _toggleCommentLike(articleId, commentId) {
+        const ld = AppState.data.lofterData;
+        if (!ld || !commentId) return null;
+        const article = (ld.articles || []).find(a => a.id === articleId);
+        const comment = article && (article.commentsList || []).find(c => c.id === commentId);
+        if (!comment || comment._loading) return null;
+        if (!Array.isArray(ld.myLikedCommentIds)) ld.myLikedCommentIds = [];
+        const key = this._commentLikeKey(articleId, commentId);
+        const idx = ld.myLikedCommentIds.indexOf(key);
+        let liked;
+        if (idx >= 0) {
+            ld.myLikedCommentIds.splice(idx, 1);
+            comment.likes = Math.max(0, (comment.likes || 0) - 1);
+            liked = false;
+        } else {
+            ld.myLikedCommentIds.push(key);
+            comment.likes = (comment.likes || 0) + 1;
+            liked = true;
+        }
+        Utils.saveData();
+        return liked;
     },
 
     _handleArticleFavorite(articleId) {
@@ -2140,9 +2309,12 @@ ${npcLines}
         const idx = ld.subscribedCollectionIds.indexOf(collectionId);
         if (idx >= 0) {
             ld.subscribedCollectionIds.splice(idx, 1);
+            if (ld.subscribedCollectionAt && typeof ld.subscribedCollectionAt === 'object') delete ld.subscribedCollectionAt[collectionId];
             Utils.showToast(I18n.t('lofter.toast_unsubscribed_collection', '已取消订阅合集'));
         } else {
             ld.subscribedCollectionIds.push(collectionId);
+            if (!ld.subscribedCollectionAt || typeof ld.subscribedCollectionAt !== 'object') ld.subscribedCollectionAt = {};
+            ld.subscribedCollectionAt[collectionId] = Date.now();   // 通知只列订阅之后的新章
             Utils.showToast(I18n.t('lofter.toast_subscribed_collection', '✓ 已订阅合集'));
         }
         Utils.saveData();
@@ -2196,7 +2368,7 @@ ${npcLines}
                     return;
                 }
                 if (sel === 'all') {
-                    Utils.showToast(I18n.t('lofter.toast_all_tags_coming_soon', '全部标签页 Phase 4 上线'));
+                    this._openAllTags();
                     return;
                 }
                 this._subscribedFilter = sel;
@@ -2356,7 +2528,7 @@ ${npcLines}
 
     _renderSubscribedColRow(collection) {
         return `
-            <div class="lof-sub-col-row" data-col-id="${collection.id}">
+            <div class="lof-sub-col-row" data-col-id="${this._escapeHtml(collection.id)}">
                 <div class="lof-sub-col-cover" style="background:${collection.coverColor || '#1abc9c'}">${this._escapeHtml((collection.name || '?')[0])}</div>
                 <div class="lof-sub-col-meta">
                     <div class="lof-sub-col-name">${this._escapeHtml(collection.name || '')}</div>
@@ -2398,13 +2570,8 @@ ${npcLines}
         ld.companionValues[tagName] = (ld.companionValues[tagName] || 0) + 1;
         Utils.saveData();
 
+        // D3：内容不够时不再自动补文，页面上给一个按钮、用户点了才生成（_seedTagByUser）
         this._renderTagDetail(tagName);
-
-        // 首次进入 + 该 tag articles < 5 → lazy seed
-        const articlesInTag = (ld.articles || []).filter(a => (a.tags || []).includes(tagName));
-        if (articlesInTag.length < 5 && !this._lazyTagLock[tagName]) {
-            this._lazySeedTagArticles(tagName, 5);
-        }
     },
 
     _renderTagDetail(tagName) {
@@ -2428,22 +2595,19 @@ ${npcLines}
             .map(a => fans.find(f => f.id === a.authorNpcId))
             .filter(Boolean);
         const myAuthorsUniq = [...new Map(myAuthorsInTag.map(a => [a.id, a])).values()].slice(0, 4);
+        // 整块可点 → 这个标签下的作者列表（_openTagAuthors）；小头像仍直接进各自主页
         const myAuthorsBlock = myAuthorsUniq.length > 0
-            ? `<div class="lof-tag-my-authors">
+            ? `<div class="lof-tag-my-authors" id="lofTagMyAuthors">
                 <div class="lof-tag-my-authors-avatars">
                     ${myAuthorsUniq.map(a => `<div class="lof-tag-author-mini" data-npc-id="${a.id}" style="background:${a.avatarColor || '#1abc9c'}">${this._escapeHtml((a.name || '?')[0])}</div>`).join('')}
                 </div>
                 <div class="lof-tag-my-authors-label">${I18n.t('lofter.tag_my_authors', '我圈太太')}</div>
             </div>`
-            : `<div class="lof-tag-my-authors lof-tag-no-authors">
+            : `<div class="lof-tag-my-authors lof-tag-no-authors" id="lofTagMyAuthors">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.3"><circle cx="12" cy="8" r="4"/><path d="M4 22c0-4 4-6 8-6s8 2 8 6"/></svg>
                 <div class="lof-tag-my-authors-label">${I18n.t('lofter.tag_my_authors', '我圈太太')}</div>
             </div>`;
 
-        // 合集粮单入口（lofter MVP 占位、点击 toast）
-        const colCount = (ld.collections || []).filter(c => {
-            return (ld.articles || []).some(a => a.collectionId === c.id && (a.tags || []).includes(tagName));
-        }).length;
 
         // 子 tab 内容
         const subTabHtml = `
@@ -2461,25 +2625,32 @@ ${npcLines}
                 <button class="lof-tag-filter-chip ${filter === 'daily' ? 'active' : ''}" data-filter="daily">${I18n.t('lofter.filter_daily', '日榜')}</button>
                 <button class="lof-tag-filter-chip ${filter === 'weekly' ? 'active' : ''}" data-filter="weekly">${I18n.t('lofter.filter_weekly', '周榜')}</button>
                 <button class="lof-tag-filter-chip ${filter === 'monthly' ? 'active' : ''}" data-filter="monthly">${I18n.t('lofter.filter_monthly', '月榜')}</button>
-                <button class="lof-tag-filter-chip lof-tag-filter-icon" data-filter="more">
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-                </button>
             </div>`
             : subTab === 'newest'
             ? `<div class="lof-tag-filters">
-                <button class="lof-tag-filter-chip active">${I18n.t('lofter.filter_newest_release', '最新发布')} ▼</button>
-                <button class="lof-tag-filter-chip">${I18n.t('lofter.filter_img_text', '图/文')} ▼</button>
-                <button class="lof-tag-filter-chip">${I18n.t('lofter.filter_time', '时间')} ▼</button>
-                <button class="lof-tag-filter-chip">${I18n.t('lofter.filter_read_history', '阅读记录')} ▼</button>
+                <button class="lof-tag-filter-chip lof-tag-filter-chip-static active">${I18n.t('lofter.filter_newest_release', '最新发布')}</button>
+                <button class="lof-tag-filter-chip lof-tag-filter-chip-static">${I18n.t('lofter.filter_img_text', '图/文')}</button>
+                <button class="lof-tag-filter-chip lof-tag-filter-chip-static">${I18n.t('lofter.filter_time', '时间')}</button>
+                <button class="lof-tag-filter-chip lof-tag-filter-chip-static">${I18n.t('lofter.filter_read_history', '阅读记录')}</button>
             </div>`
             : '';
 
         // 文章列表：按 subTab 排序
         const filteredArticles = this._getTagDetailArticles(tagName, subTab, filter);
+        // D3：这个标签下文章不到 5 篇（其他 IP 标签除外）→ 给一个按钮，用户点了才补文
+        const totalInTag = (ld.articles || []).filter(a => (a.tags || []).includes(tagName)).length;
+        const canSeed = totalInTag < 5 && !this._isOtherIPTag(tagName);
+        const seeding = Utils.isLocked(this._tagSeedLockKey(tagName));
+        const seedBtnHtml = canSeed
+            ? `<button class="lof-refresh-btn lof-tag-seed-btn" id="lofTagSeedBtn" ${seeding ? 'disabled' : ''}>${seeding
+                ? I18n.t('lofter.tag_seed_btn_busy', '太太们正在写…')
+                : I18n.t('lofter.tag_seed_btn', '让太太们写几篇')}</button>`
+            : '';
         let listHtml;
         if (filteredArticles.length === 0) {
             listHtml = `<div class="lof-empty">
-                <div class="lof-empty-text">${I18n.t('lofter.tag_empty', '该 tag 暂无内容、即将加载')}</div>
+                <div class="lof-empty-text">${I18n.t('lofter.tag_empty_static', '这个 tag 下还没有内容')}</div>
+                ${seedBtnHtml}
             </div>`;
         } else {
             const left = [];
@@ -2488,7 +2659,7 @@ ${npcLines}
             listHtml = `<div class="lof-feed lof-tag-feed">
                 <div class="lof-col">${left.map(a => this._renderArticleCard(a)).join('')}</div>
                 <div class="lof-col">${right.map(a => this._renderArticleCard(a)).join('')}</div>
-            </div>`;
+            </div>${seedBtnHtml ? `<div class="lof-tag-seed-more">${seedBtnHtml}</div>` : ''}`;
         }
 
         const inner = `
@@ -2499,7 +2670,7 @@ ${npcLines}
                     <span>${I18n.t('lofter.tag_search_placeholder', '圈内搜 | 搜作品、搜合集、搜...')}</span>
                 </div>
                 <button class="lof-tag-sub-btn ${isSubscribed ? 'subscribed' : ''}" id="lofTagSubBtn">${isSubscribed ? I18n.t('lofter.btn_subscribed', '已订阅') : I18n.t('lofter.btn_subscribe_tag', '订阅')}</button>
-                <button class="lof-tag-share" aria-label="share">
+                <button class="lof-tag-share" id="lofTagShare" aria-label="share">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
                 </button>
             </div>
@@ -2517,7 +2688,7 @@ ${npcLines}
                 </div>
                 <div class="lof-tag-entries">
                     ${myAuthorsBlock}
-                    <button class="lof-tag-col-entry" onclick="Utils.showToast(I18n.t('lofter.toast_food_list_coming_soon', '合集粮单 Phase 4 上线'))">
+                    <button class="lof-tag-col-entry" id="lofTagColEntry">
                         <svg viewBox="0 0 24 24" width="24" height="24" fill="#36b8d8"><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
                         <div class="lof-tag-col-entry-label">${I18n.t('lofter.tag_collection_food_list', '合集粮单')}</div>
                     </button>
@@ -2531,6 +2702,7 @@ ${npcLines}
         `;
 
         const node = this._openSubScreen('lofTagDetailSubScreen', inner);
+        if (node) node.dataset.tagName = tagName;   // v2.305.0 补文回来时只刷新还停在这个 tag 的页面
         if (!node) return;
         document.getElementById('lofTagBack').onclick = () => this._closeSubScreen('lofTagDetailSubScreen');
         document.getElementById('lofTagSubBtn').onclick = () => {
@@ -2545,13 +2717,10 @@ ${npcLines}
                 this._renderTagDetail(tagName);
             };
         });
-        node.querySelectorAll('.lof-tag-filter-chip').forEach(btn => {
+        // 只绑带 data-filter 的榜单按钮；「最新」下那排静态按钮没有 data-filter，不绑定、不改状态
+        node.querySelectorAll('.lof-tag-filter-chip[data-filter]').forEach(btn => {
             btn.onclick = () => {
                 const f = btn.dataset.filter;
-                if (f === 'more') {
-                    Utils.showToast(I18n.t('lofter.toast_filter_coming_soon', '该筛选 Phase 4 上线'));
-                    return;
-                }
                 this._tagDetailFilter = f;
                 this._closeSubScreen('lofTagDetailSubScreen');
                 this._renderTagDetail(tagName);
@@ -2566,8 +2735,19 @@ ${npcLines}
         });
         this._bindCardAuthorClicks(node);   // 可玩性 TOP2：作者头像/名字点进主页
         node.querySelectorAll('.lof-tag-author-mini[data-npc-id]').forEach(el => {
-            el.onclick = () => this.openAuthorProfile(el.dataset.npcId);
+            el.onclick = (e) => {
+                e.stopPropagation();   // 小头像直接进主页，不再冒泡到整块的「作者列表」
+                this.openAuthorProfile(el.dataset.npcId);
+            };
         });
+        const myAuthorsEl = document.getElementById('lofTagMyAuthors');
+        if (myAuthorsEl) myAuthorsEl.onclick = () => this._openTagAuthors(tagName);
+        const colEntry = document.getElementById('lofTagColEntry');
+        if (colEntry) colEntry.onclick = () => this._openTagCollections(tagName);
+        const tagShare = document.getElementById('lofTagShare');
+        if (tagShare) tagShare.onclick = () => this._copyText(this._shareTextForTag(tagName));
+        const seedBtn = document.getElementById('lofTagSeedBtn');
+        if (seedBtn) seedBtn.onclick = () => this._seedTagByUser(tagName);
         node.querySelector('.lof-tag-search-mock')?.addEventListener('click', () => {
             this.openSearch('', { tagScope: tagName });
         });
@@ -2630,88 +2810,160 @@ ${npcLines}
         return names.has(tagName);
     },
 
-    // Lazy seed: 进 tag 详情时 articles < 5 → 调一次 LLM 生成 5 篇该 tag 文章
-    async _lazySeedTagArticles(tagName, count = 5) {
-        if (this._isOtherIPTag(tagName)) return;   // v2.170.0 其他 IP tag 只有该合集的章节、不补主世界 NPC 文
-        if (this._lazyTagLock[tagName]) return;
-        this._lazyTagLock[tagName] = true;
+    // ===== D3：标签补文（只由用户点「让太太们写几篇」触发；进页面不再自动调模型）=====
+    _tagSeedLockKey(tagName) {
+        return 'lofter-tag-seed:' + tagName;
+    },
 
+    _rerenderTagDetailIfShowing(tagName) {
+        const tagNode = document.getElementById('lofTagDetailSubScreen');
+        if (tagNode && tagNode.dataset.tagName === tagName) {
+            this._rerenderSubScreenInPlace('lofTagDetailSubScreen', () => this._renderTagDetail(tagName));
+        }
+    },
+
+    // 重画一个已打开的子页面，但留在原来的叠放位置（生成回来时用户可能已经点进了别的页面，不能翻上来盖住它）
+    _rerenderSubScreenInPlace(id, render) {
+        const old = document.getElementById(id);
+        if (!old) return;
+        const parent = old.parentNode;
+        const next = old.nextSibling;
+        render();
+        const fresh = document.getElementById(id);
+        if (fresh && parent && next && fresh !== next && next.parentNode === parent) {
+            parent.insertBefore(fresh, next);
+        }
+    },
+
+    async _seedTagByUser(tagName) {
+        if (!tagName || this._isOtherIPTag(tagName)) return;
+        const p = Utils.withLock(this._tagSeedLockKey(tagName),
+            () => this._lazySeedTagArticles(tagName, 5),
+            () => Utils.showToast(I18n.t('lofter.toast_gen_in_progress', '正在生成中、请稍候')));
+        this._rerenderTagDetailIfShowing(tagName);   // withLock 同步段已上锁 → 按钮立刻置灰
+        const r = await p;
+        if (!r.ran) return;
+        if (r.value === 0) Utils.showToast(I18n.t('lofter.toast_tag_seed_empty', '这次没写出新内容，稍后再试'), 2500);
+        this._rerenderTagDetailIfShowing(tagName);
+    },
+
+    // 给标签补 count 篇（复用短文批量提示词）。返回补进的篇数；没有可用写手返回 null（已提示）。
+    async _lazySeedTagArticles(tagName, count = 5) {
+        if (this._isOtherIPTag(tagName)) return 0;   // v2.170.0 其他 IP tag 只有该合集的章节、不补主世界 NPC 文
         try {
             const npcs = this._pickLofterNpcs(count);
-            if (npcs.length === 0) return;
+            if (npcs.length === 0) {
+                Utils.showToast(I18n.t('lofter.compose_npc_pool_empty', '中文圈 NPC 池为空、请先在微博 / 放送局填充 CP 设定再来'), 3000);
+                return null;
+            }
 
-            // 强制 NPC 倾向写这个 tag 的内容
-            const worldCtx = this._getWorldContext();
-            const plotGate = this._getPlotGate();
-
-            const npcLines = npcs.map((n, i) =>
-                `[N${i + 1}] ${n.name} (@${n.handle || 'user_' + i}) | type=${n.type} | 简介：${n.bio || '（无）'}`
-            ).join('\n');
-
-            const prompt = `你在模拟中国 lofter 平台 #${tagName}# 这个 tag 内部的发文流、生成 ${count} 篇围绕该 tag 主题的短文。
-
-【世界观】
-${worldCtx || '（未设定）'}
-${plotGate.promptGateText}
-
-【NPC 列表】
-${npcLines}
-
-【内容要求】
-- 每篇文章必须围绕 tag「${tagName}」展开、写跟该 tag 主题相关的内容
-- 每篇 TAGS 字段必须包含 "${tagName}" 作为第一个 tag
-- 形式按 NPC type 多样：fan_writer 写文片段 / fan_artist 草稿 / cp_fan 抠糖 / info_station 情报
-- 风格沿用 lofter 活人化（卡文 / 摸鱼 / 灵感 / 拖稿 / 嗑到 / 创作低潮）
-
-【铁律】必须使用简体中文输出。严禁繁体字、严禁日语整句。
-
-【输出格式】对每个 NPC 用 ---LOF--- 分隔（同首页 batch 格式）：
----LOF---
-TAG: [N1]
-TYPE: [short]
-TITLE: [可选]
-SUMMARY: [可选]
-TAGS: [#${tagName} #其他]
-CONTENT: [正文]
-HAS_IMAGES: [true / false]
-IMAGE_COUNT: [0-9]
-CP_FLAG: [main / none / multi]
-EDITED_AGO: [时间]
-EDIT_LOCATION: [地区]
-COMMENT_1: [昵称]|[内容]
-... (3-6 条评论)
----LOF---
-...
-
-不要 JSON / markdown / 多余说明。`;
-
-            const raw = await this._callLLM(prompt);
-            const parsed = this._parseLofterBatch(raw, npcs);
-            if (parsed.length === 0) return;
-
+            // v2.305.0 复用短文批量提示词（同一份口径），只多一段 tag 要求 + 这个 tag 下已有的文
             const ld = AppState.data.lofterData;
+            const tagTitles = (ld.articles || [])
+                .filter(a => (a.tags || []).includes(tagName))
+                .slice(0, 8)
+                .map(a => a.title || String(a.content || '').replace(/\s+/g, ' ').slice(0, 30));
+            const { system, user } = this._buildShortPrompt(npcs, null, null, { tagName, tagTitles });
+            const raw = await this._callLLM(user, system);
+            const parsed = this._parseLofterBatch(raw, npcs);
+            if (parsed.length === 0) return 0;
+
             const articles = parsed.map(b => {
                 const article = this._buildArticleFromBlock(b);
                 // 兜底 inject tag（防 LLM 漏 tag）
                 if (!article.tags.includes(tagName)) article.tags.unshift(tagName);
                 return article;
             });
-            articles.forEach(a => ld.articles.unshift(a));
+            const ldNow = AppState.data.lofterData;
+            articles.forEach(a => ldNow.articles.unshift(a));
             articles.forEach(a => {
                 const npc = (AppState.data.weiboData?.fanFriends || []).find(f => f.id === a.authorNpcId);
                 if (npc?.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
             });
             Utils.saveData();
-            // 重渲染 tag 详情页
-            if (document.getElementById('lofTagDetailSubScreen')) {
-                this._closeSubScreen('lofTagDetailSubScreen');
-                this._renderTagDetail(tagName);
-            }
+            return articles.length;
         } catch (e) {
-            console.warn('[Lofter lazy tag seed]', e);
-        } finally {
-            this._lazyTagLock[tagName] = false;
+            console.warn('[Lofter tag seed]', e);
+            return 0;
         }
+    },
+
+    // L14 合集粮单：这个标签下的合集（有章节带这个标签的合集），点进合集页
+    _collectionsInTag(tagName) {
+        const ld = AppState.data.lofterData || {};
+        const colIds = new Set((ld.articles || [])
+            .filter(a => a.collectionId && (a.tags || []).includes(tagName))
+            .map(a => a.collectionId));
+        return (ld.collections || [])
+            .filter(c => c && colIds.has(c.id))
+            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    },
+
+    _openTagCollections(tagName) {
+        const cols = this._collectionsInTag(tagName);
+        const listHtml = cols.length
+            ? `<div class="lof-sub-list">${cols.map(c => this._renderSubscribedColRow(c)).join('')}</div>`
+            : `<div class="lof-sub-empty">${I18n.t('lofter.tag_cols_empty', '这个标签下还没有合集')}</div>`;
+        const node = this._openSubScreen('lofTagColsSubScreen', `
+            <div class="lof-sub-bar">
+                <button class="lof-sub-back" id="lofTagColsBack">‹</button>
+                <div class="lof-sub-title">${I18n.t('lofter.tag_collection_food_list', '合集粮单')}</div>
+                <span></span>
+            </div>
+            <div class="lof-sub-scroll">${listHtml}</div>
+        `);
+        if (!node) return;
+        document.getElementById('lofTagColsBack').onclick = () => this._closeSubScreen('lofTagColsSubScreen');
+        node.querySelectorAll('.lof-sub-col-row').forEach(row => {
+            row.onclick = () => { if (row.dataset.colId) this.openCollectionPage(row.dataset.colId); };
+        });
+    },
+
+    // L13 我圈太太：这个标签下发过文的作者（按本标签文章数、再按热度排），点进作者主页。
+    // 只列名册里还在的作者（一次性笔名 / 已注销没有主页）。
+    _authorsInTag(tagName) {
+        const ld = AppState.data.lofterData || {};
+        const fans = AppState.data.weiboData?.fanFriends || [];
+        const byId = new Map();
+        (ld.articles || []).forEach(a => {
+            if (!a.authorNpcId || !(a.tags || []).includes(tagName)) return;
+            const npc = fans.find(f => f.id === a.authorNpcId);
+            if (!npc) return;
+            const row = byId.get(npc.id) || { npc, count: 0, heat: 0 };
+            row.count++;
+            row.heat += (a.stats?.hearts || 0);
+            byId.set(npc.id, row);
+        });
+        return [...byId.values()].sort((x, y) => (y.count - x.count) || (y.heat - x.heat));
+    },
+
+    _openTagAuthors(tagName) {
+        const rows = this._authorsInTag(tagName);
+        const followed = new Set(AppState.data.lofterData?.followedAuthorIds || []);
+        const listHtml = rows.length
+            ? `<div class="lof-sub-list">${rows.map(r => `
+                <div class="lof-sub-col-row lof-tag-author-row" data-npc-id="${this._escapeHtml(r.npc.id)}">
+                    <div class="lof-sub-col-cover lof-round-cover" style="background:${r.npc.avatarColor || this._colorFromString(r.npc.name || '')}">${this._escapeHtml((r.npc.name || '?')[0])}</div>
+                    <div class="lof-sub-col-meta">
+                        <div class="lof-sub-col-name">${this._escapeHtml(r.npc.name || '?')}</div>
+                        <div class="lof-sub-col-stats">${I18n.t('lofter.tag_author_stats', { n: r.count, heat: r.heat })}${followed.has(r.npc.id) ? ' · ' + I18n.t('lofter.btn_followed', '已关注') : ''}</div>
+                    </div>
+                    <div class="lof-sub-tag-arrow">›</div>
+                </div>`).join('')}</div>`
+            : `<div class="lof-sub-empty">${I18n.t('lofter.tag_authors_empty', '这个标签下还没有太太发文')}</div>`;
+        const node = this._openSubScreen('lofTagAuthorsSubScreen', `
+            <div class="lof-sub-bar">
+                <button class="lof-sub-back" id="lofTagAuthorsBack">‹</button>
+                <div class="lof-sub-title">${I18n.t('lofter.tag_my_authors', '我圈太太')}</div>
+                <span></span>
+            </div>
+            <div class="lof-sub-scroll">${listHtml}</div>
+        `);
+        if (!node) return;
+        document.getElementById('lofTagAuthorsBack').onclick = () => this._closeSubScreen('lofTagAuthorsSubScreen');
+        node.querySelectorAll('.lof-tag-author-row[data-npc-id]').forEach(row => {
+            row.onclick = () => this.openAuthorProfile(row.dataset.npcId);
+        });
     },
 
     _formatNumber(n) {
@@ -2732,37 +2984,52 @@ COMMENT_1: [昵称]|[内容]
         }
         this._collectionSort = this._collectionSort || 'asc';     // 'asc' | 'desc'
         this._collectionView = this._collectionView || 'list';    // 'list' | 'grid'
+        // D3：合集没章节时不再自动生成第 1 章，空状态里给按钮、用户点了才生成（_generateFirstChapterByUser）
         this._renderCollectionPage(collection);
+    },
 
-        // 合集没章节时自动触发第 1 章生成（Phase 3d）
-        const articles = (ld.articles || []).filter(a => a.collectionId === collection.id);
-        if (articles.length === 0 && !this._chapterLock) {
-            const npc = this._getCollectionAuthor(collection);   // v2.170.0
-            if (npc) {
-                // v2.177.0 P1-2: 锁在 setTimeout 之前、同步设上（比照 2581/2649 行写法），
-                // 防止 100ms 窗口内用户退出重进 / 点"续写下一章"触发并发生成两个第1章
-                this._chapterLock = collection.id;
-                Utils.showToast(I18n.t('lofter.toast_generating_chapter', '正在生成首章、请稍等...'), 6000);
-                setTimeout(async () => {
-                    try {
-                        const ch = await this._generateLofterChapterImpl(npc, collection, 1);
-                        if (ch) {
-                            collection.chapterCount = 1;
-                            collection.updatedAt = Date.now();
-                            AppState.data.lofterData.articles.unshift(ch);
-                            if (npc.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
-                            Utils.saveData();
-                            if (document.getElementById('lofCollectionSubScreen')) {
-                                this._closeSubScreen('lofCollectionSubScreen');
-                                this.openCollectionPage(collection.id);
-                            }
-                        }
-                    } finally {
-                        this._chapterLock = null;
-                    }
-                }, 100);
-            }
+    // D3：用户在空合集页点「生成第 1 章」（沿用原来自动首章的生成路径和 _chapterLock）
+    async _generateFirstChapterByUser(collectionId) {
+        const ld = AppState.data.lofterData;
+        const collection = (ld?.collections || []).find(c => c.id === collectionId);
+        if (!collection) return null;
+        if ((ld.articles || []).some(a => a.collectionId === collection.id)) return null;   // 已经有章节了
+        if (this._chapterLock) {
+            Utils.showToast(I18n.t('lofter.toast_chapter_in_progress', '章节生成中、请稍候'));
+            return null;
         }
+        const npc = this._getCollectionAuthor(collection);   // v2.170.0
+        if (!npc) {
+            Utils.showToast(I18n.t('lofter.next_ch_author_gone', '作者已注销、无法续写这个合集（旧章节仍保留）'), 3000);
+            return null;
+        }
+        this._chapterLock = collection.id;
+        const rerender = () => {
+            const colNode = document.getElementById('lofCollectionSubScreen');
+            if (colNode && colNode.dataset.colId === collection.id) {
+                this._rerenderSubScreenInPlace('lofCollectionSubScreen', () => this._renderCollectionPage(collection));
+            }
+        };
+        rerender();   // 按钮立刻置灰
+        Utils.showToast(I18n.t('lofter.toast_generating_chapter', '正在生成首章、请稍等...'), 6000);
+        let ch = null;
+        try {
+            ch = await this._generateLofterChapterImpl(npc, collection, 1);
+            if (ch) {
+                collection.chapterCount = 1;
+                collection.updatedAt = Date.now();
+                AppState.data.lofterData.articles.unshift(ch);
+                if (npc.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
+                Utils.saveData();
+            }
+        } catch (e) {
+            console.warn('[Lofter first chapter]', e);
+        } finally {
+            this._chapterLock = null;
+        }
+        if (!ch) Utils.showToast(I18n.t('lofter.toast_first_chapter_failed', '首章没有生成出来，稍后再试'), 2500);
+        rerender();
+        return ch;
     },
 
     _renderCollectionPage(collection) {
@@ -2797,7 +3064,7 @@ COMMENT_1: [昵称]|[内容]
                     <span class="lof-sub-author-name">${this._escapeHtml(authorName)}</span>
                 </div>
                 ${(author && author.id) ? `<button class="lof-detail-follow-btn ${isFollowed ? 'followed' : ''}" id="lofColFollow">${isFollowed ? I18n.t('lofter.btn_followed', '已关注') : I18n.t('lofter.btn_follow', '关注')}</button>` : ''}
-                <button class="lof-detail-share-btn" aria-label="share">
+                <button class="lof-detail-share-btn" id="lofColShare" aria-label="share">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
                 </button>
                 <button class="lof-detail-share-btn" id="lofColMore" aria-label="more">
@@ -2831,7 +3098,11 @@ COMMENT_1: [昵称]|[内容]
             </div>
             <div class="lof-col-body">
                 ${articles.length === 0
-                    ? `<div class="lof-empty"><div class="lof-empty-text">${I18n.t('lofter.col_empty', '合集还没有任何章节')}</div></div>`
+                    ? `<div class="lof-empty"><div class="lof-empty-text">${I18n.t('lofter.col_empty', '合集还没有任何章节')}</div>${author
+                        ? `<button class="lof-refresh-btn" id="lofColFirstChBtn" ${this._chapterLock ? 'disabled' : ''}>${this._chapterLock === collection.id
+                            ? I18n.t('lofter.col_first_ch_busy', '正在写第 1 章…')
+                            : I18n.t('lofter.col_first_ch_btn', '生成第 1 章')}</button>`
+                        : ''}</div>`
                     : articles.map(a => this._renderCollectionChapterRow(a, currentReadingId, this._collectionView)).join('')
                 }
                 <div class="lof-col-end">${I18n.t('lofter.col_end', '没有更多内容了哦')}</div>
@@ -2840,6 +3111,9 @@ COMMENT_1: [昵称]|[内容]
 
         const node = this._openSubScreen('lofCollectionSubScreen', inner);
         if (!node) return;
+        node.dataset.colId = collection.id;   // 首章生成回来时只刷新还停在这本合集的页面
+        const firstChBtn = document.getElementById('lofColFirstChBtn');
+        if (firstChBtn) firstChBtn.onclick = () => this._generateFirstChapterByUser(collection.id);
         document.getElementById('lofColBack').onclick = () => this._closeSubScreen('lofCollectionSubScreen');
         // v2.73.10: 4 处去掉多余的 _closeSubScreen —— _renderCollectionPage 内部已 _openSubScreen（见 existed 自己 remove + append）、之前先 close 再 render 是无害但多余的双关闭
         const followBtn = document.getElementById('lofColFollow');
@@ -2867,6 +3141,8 @@ COMMENT_1: [昵称]|[内容]
             this._renderCollectionPage(collection);
         };
         document.getElementById('lofColWriteBtn').onclick = () => this.showNextChapterModal(collection.id);
+        const colShare = document.getElementById('lofColShare');
+        if (colShare) colShare.onclick = () => this._copyText(this._shareTextForCollection(collection));
         // v2.171.0 不感兴趣：删除整个合集及全部章节
         const colMore = document.getElementById('lofColMore');
         if (colMore) colMore.onclick = () => {
@@ -2888,7 +3164,7 @@ COMMENT_1: [昵称]|[内容]
     // ========== Phase 3d: 长篇章节生成（仿 pixiv 模式、纯中文重写、不动 pixiv 字面量）==========
 
     // 创建一个新合集 + 生成第 1 章
-    // userPrompt：用户在 compose modal 填的「主题方向」（影响合集名 / 简介 / 第 1 章；仅初创时适用、不延续到后续章节）
+    // userPrompt：用户在 compose modal 填的「主题方向」—— v2.305.0 起存在合集上（premise）、每章都带（paro / AU 不再第 2 章就丢）
     // worldOpts（v2.170.0）：null = 主世界现状；{ worldMode:'main', worldBookIds:[...] } = 主世界+加选（综漫）；
     //   { worldMode:'other', worldBookIds:[...], cp:{male,female,mode} } = 其他 IP、一次性作者执笔（npc 参数传 null）
     async _generateLofterCollection(npc, ip = null, userPrompt = null, styleChoice = 'random', worldOpts = null) {
@@ -2951,6 +3227,7 @@ COMMENT_1: [昵称]|[内容]
                 hearts: 0,
                 isUserSubscribed: false,
                 writingStyleId: selectedStyle ? selectedStyle.id : null,  // v2.81.0 本合集文风、续章读它保持一致
+                premise: userPrompt ? String(userPrompt).trim() : '',     // v2.305.0 开合集时作者定的主题方向、每章常驻
                 createdAt: Date.now(),
                 updatedAt: Date.now()
             };
@@ -2961,15 +3238,22 @@ COMMENT_1: [昵称]|[内容]
             }
             Utils.saveData();
 
-            // 2. 生成第 1 章（userPrompt 透传到第 1 章作为本章方向、styleInstruction 透传统一文风）
-            const ch1 = await this._generateLofterChapterImpl(npc, collection, 1, ip, userPrompt, styleInstruction);
-            if (ch1) {
-                collection.chapterCount = 1;
-                collection.updatedAt = Date.now();
-                ld.articles.unshift(ch1);
-                if (npc.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
+            // 2. 生成第 1 章（主题方向已存在 collection.premise、章节提示词自己读；styleInstruction 透传统一文风）
+            const ch1 = await this._generateLofterChapterImpl(npc, collection, 1, ip, null, styleInstruction);
+            if (!ch1) {
+                // v2.305.0 第 1 章失败：不留 0 章空合集（会被提示「开好了」、还会一直占着自动开合集的名额）
+                ld.collections = (ld.collections || []).filter(c => c.id !== collection.id);
+                if (npc.lofter && Array.isArray(npc.lofter.collectionIds)) {
+                    npc.lofter.collectionIds = npc.lofter.collectionIds.filter(id => id !== collection.id);
+                }
                 Utils.saveData();
+                return null;
             }
+            collection.chapterCount = 1;
+            collection.updatedAt = Date.now();
+            ld.articles.unshift(ch1);
+            if (npc.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
+            Utils.saveData();
             return collection;
         } finally {
             this._chapterLock = null;
@@ -3037,15 +3321,15 @@ COMMENT_1: [昵称]|[内容]
         const positionNote = isEnding
             ? `你在写本合集的**最终章（结局）**。前序章节见上方。收束主要的伏笔、矛盾与情感线，给出完整、有余韵的结局；不要再留待续的悬念、不要写成又一个普通过渡章；是否圆满由剧情自然决定、不强行 HE/BE。`
             : (chapterNum === 1
-                ? '你在写第 1 章 — 这是**长篇连载的开篇**、不是一篇 oneshot。你的任务是：建立基调、引入角色、抛出一个能撑起后续章节的核心张力（一个未解的关系状态 / 一个悬而未决的处境 / 一个刚被点燃的情绪），让读者读完想追下一章。**不要在第 1 章里把故事讲完** — 一切情节都是"刚开始"。'
+                ? '你在写第 1 章 — 这是**长篇连载的开篇**、不是一篇 oneshot。你的任务是：建立基调、引入角色、抛出一个能撑起后续章节的核心张力，让读者读完想追下一章。**不要在第 1 章里把故事讲完** — 一切情节都是"刚开始"。'
                 : alreadyFinished
                     ? `本合集正篇已完结、结局章已经写过。本章是**完结后的番外／后日谈**——不要重新推进主线冲突、不要引入新的核心矛盾；写完结后角色的日常生活、感情落定后的温情片段、或某个小事件的后日谈即可，调性可以比正篇更轻松。`
                     : `你在写第 ${chapterNum} 章。前序章节见上方（最近 ${FULL_TEXT_WINDOW} 章给全文、更早章节给摘要）。第 ${chapterNum - 1} 章是故事当前到达的位置。新一章从那个状态后**自然推进** — 不要重述前一章结尾、不要复述已发生的对话。`);
 
-        // userHint block（pixiv 同款独立性原则：仅本章适用、不延续）
+        // userHint block：逐章方向只管本章（pixiv 同款）；整本的主题方向在【合集】里（collection.premise）
         const userHintBlock = userHint
-            ? `\n【作者给本章的方向（最高优先级、仅本章适用）】\n${userHint}\n↑ 请按此方向写。**不要把这个方向延续到后续章节** — 每章方向独立、未来续章会有新的方向（或没有方向自由发挥）。\n`
-            : `\n【本章方向独立】\n用户没给本章具体方向。前序章节的方向**不要假设延续到本章** — 自由探索一个自然延续剧情的新视角 / 新场景 / 新转折。\n`;
+            ? `\n【作者给本章的方向（最高优先级、只管本章）】\n${userHint}\n↑ 请按此方向写本章。\n`
+            : (chapterNum === 1 ? '' : `\n【本章方向】\n用户没给本章具体方向。接着上一章的处境往下写。\n`);
 
         const cpInfo = (!isOther && cp.cpCharA && cp.cpCharB)
             ? `\n【CP】主要 CP: ${cp.cpCharA} × ${cp.cpCharB}${cp.cpNickname ? `（${cp.cpNickname}）` : ''}\n`
@@ -3062,7 +3346,6 @@ COMMENT_1: [昵称]|[内容]
 3. **不重复**：前序章节里已发生的事件、对话、情感拐点都不要再写一遍。
 4. **角色忠实**：严格按世界观和角色既定性格、OOC 绝对禁止。
 5. **原作尊重**：不违背已设定的剧情时间线和世界观铁律。
-6. **章节独立性**：前序章节的"作者方向"只是事实记录、不是后续主题约束。本章方向只对本章生效、不要假设延续到下一章。
 
 ${this._NARRATIVE_STANCE}
 
@@ -3078,7 +3361,7 @@ ${plotGate.promptGateText}
 
 【合集】
 - 合集名：${collection.name}
-- 合集介绍：${collection.description || ''}
+- 合集介绍：${collection.description || ''}${collection.premise ? `\n- 开合集时作者定的主题方向（整本都按这个来）：${collection.premise}` : ''}
 - 当前正在写：第 ${chapterNum} 章
 
 ${prevContext ? `【故事到目前为止 — 前序章节】\n（最近 ${FULL_TEXT_WINDOW} 章给全文、让你能看到具体的开头和结尾；更早章节给摘要、作为事实记录。）\n${prevContext}` : ''}
@@ -3091,7 +3374,7 @@ ${userHintBlock}${styleInstruction}
 - 长度：${lenSpec.label}、不少于 ${lenSpec.min} 字、一个完整的场景或紧凑的双场景
 - 文风：若上方有【文风要求】则严格以其为准；无则自然有节制、对白具体、心理细腻
 - 不要"流水账"、不要"快进剧情"
-- **章节末态**：${isEnding ? '这是结局章 — 完整收束、余韵收尾、不再吊下一章、不要"欲知后事"式结尾。' : '停在本章张力的最高点 — 让当前处境余韵悬置。**不要在本章里发明并解决全新事件**、不要给一个完结感的结尾、不要"今天就到这里"式收束。读者读完应该想"然后呢？"。'}
+- **章节末态**：${isEnding ? '这是结局章 — 完整收束、余韵收尾、不再吊下一章、不要"欲知后事"式结尾。' : alreadyFinished ? '这是番外 — 在一个温和的落点收住，不必留悬念。' : '本章推进完自然收住，不必每章都卡在悬念上；不要给一个全书完结感的结尾、不要"今天就到这里"式收束。'}
 
 【底线】
 - 不评判其他粉丝群体 / 不贬低其他作品 CP
@@ -3102,18 +3385,19 @@ ${userHintBlock}${styleInstruction}
 
 【输出格式】严格按以下标签输出、不要 JSON、不要 markdown 代码块：
 <TITLE>章节标题</TITLE>
-<SUMMARY>1-2 句章节摘要、合集列表用、80 字内</SUMMARY>
-<SYNOPSIS>约300字的本章摘要：场景、按时间顺序的关键事件、情感转折点、1-2句关键原话。此摘要供后续章节衔接记忆用、读者看不到。</SYNOPSIS>
+<SUMMARY>1-2 句章节摘要、搜索结果里显示用、80 字内</SUMMARY>
+<SYNOPSIS>约300字的本章摘要：场景、按时间顺序的关键事件、情感转折点、人物关系现状、尚未说破的事、未兑现的约定或伏笔、1-2句关键原话。此摘要供后续章节衔接记忆用、读者看不到。</SYNOPSIS>
 <CONTENT>
 章节正文 ...
 </CONTENT>`;
 
         try {
             const raw = await this._callLLM(prompt);
-            const title = (raw.match(/<TITLE>([\s\S]*?)<\/TITLE>/) || [])[1]?.trim();
-            const summary = (raw.match(/<SUMMARY>([\s\S]*?)<\/SUMMARY>/) || [])[1]?.trim();
-            const synopsis = (raw.match(/<SYNOPSIS>([\s\S]*?)<\/SYNOPSIS>/) || [])[1]?.trim();
-            const content = (raw.match(/<CONTENT>([\s\S]*?)<\/CONTENT>/) || [])[1]?.trim();
+            const title = (raw.match(/<TITLE>([\s\S]*?)<\/TITLE>/i) || [])[1]?.trim();
+            const summary = (raw.match(/<SUMMARY>([\s\S]*?)<\/SUMMARY>/i) || [])[1]?.trim();
+            const synopsis = (raw.match(/<SYNOPSIS>([\s\S]*?)<\/SYNOPSIS>/i) || [])[1]?.trim();
+            // v2.305.0 长章偶尔漏写 </CONTENT>：没有闭合标签时取到全文末尾（不再整章作废）；剥掉尾部代码围栏
+            const content = (raw.match(/<CONTENT>([\s\S]*?)(?:<\/CONTENT>|$)/i) || [])[1]?.replace(/\n?\x60{3}\s*$/, '').trim();
             if (!content || content.length < 300) {
                 console.warn('[Lofter chapter] content too short or missing', { title, summaryLen: summary?.length, contentLen: content?.length });
                 Utils.showToast(I18n.t('lofter.toast_chapter_gen_failed', '章节生成失败、请稍后重试'));
@@ -3166,7 +3450,8 @@ ${userHintBlock}${styleInstruction}
                 userHint: userHint || null,    // 仅本章适用、pixiv 同款（便于将来 reroll）
                 editedAt: now,
                 editedAgoDisplay: '刚刚', // v2.73.8: i18n 黑名单 — 不存 I18n.t 输出（切语言后字段不会跟着变、且会喂回某些上下文）
-                editLocation: this._randomEditLocation(),
+                // v2.305.0 同一本合集的编辑属地固定（不再每章换一个城市）；老合集第一次续章时补上
+                editLocation: collection.authorLocation || (collection.authorLocation = this._randomEditLocation()),
                 createdAt: now,
                 isInvalid: false
             };
@@ -3189,6 +3474,8 @@ ${userHintBlock}${styleInstruction}
         const userPromptBlock = userPrompt
             ? `\n【作者给这个合集的方向（最高优先级）】\n${userPrompt}\n↑ 合集名 + 简介 + 情绪标签都应该围绕这个方向。但不要直接把方向当合集名照抄、而是写出一个有记忆点的"作者本人会取的名字"。\n`
             : '';
+        // v2.305.0 没选合集文风时、作者有个人文风就用它（之前这条路上作者文风没进来）
+        const personalStyle = (!styleInstruction && npc.writingStyle) ? `\n你的个人文风：${npc.writingStyle}\n↑ 合集名 / 简介 / 情绪标签的气质应贴合这个文风。\n` : '';
         const prompt = `你是中文 lofter 平台同人作者「${npc.name}」、即将开一个新的连载合集。
 
 【世界观】
@@ -3196,27 +3483,24 @@ ${worldCtx || '（未设定）'}
 ${cpStr ? `【CP】${cpStr}` : ''}
 ${ip ? `【tag】#${ip}#` : ''}
 ${plotGate.promptGateText}
-${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简介 / 情绪标签的气质应贴合这个文风基调。\n` : ''}
-你偏好：${(npc.contentTags || []).join('、') || '同人创作'}
+${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简介 / 情绪标签的气质应贴合这个文风基调。\n` : personalStyle}
+你偏好：${(Array.isArray(npc.contentTags) ? npc.contentTags : []).join('、') || '同人创作'}
 合集情绪标签（可选）：很甜 / 很虐 / 很真实 / 很治愈 / 很离谱
 
-【中文同人圈适合开长篇连载的题材调调 — 参考画像、不是清单】
-长篇合集常见的设定方向：**AU / paro** 系列（HP paro、校园 paro、abo、灵魂互换的两个 A、未来的孩子穿越回来、一方穿越到在一起之前、年龄操作）、**情境 / 虐系**（不 xx 就不能出去的房间、花吐症、生长痛、吊桥效应）、**关系动力学**长线推进（双向暗恋、为什么会爱上对方、亲朋好友眼里的他们这种旁观视角连作）、或者一个**单一巧思**铺成长篇（掉马甲、xx 喂养手册）。
-
-↑ **绝对不要照单挑梗当合集名** —「捡手机」「花吐症」这种直接当合集名太露骨、像作业题。真实合集名是把这种调调消化成一个**作者本人会取的、有诗意 / 有钩子 / 有记忆点的名字**（比如花吐症调调可能叫「夏末花期」、灵魂互换可能叫「另一个我的春天」、校园 paro 可能叫「十六岁的雨季」）。同人圈每天都在发明新方向、不要被上方画像限制。
+书名按这本的题材和文风来取，是作者本人会取的、有记忆点的名字，不要把题材或梗名直接当书名。
 
 【输出格式】
 <NAME>合集名（短而有记忆点、4-12 字）</NAME>
-<DESC>合集介绍（1-2 句、不超过 40 字、写"专门吃 XX 的小号""不知道为什么就开了这个坑"等真实创作者的随手语气）</DESC>
+<DESC>合集介绍（1-2 句、不超过 40 字、作者本人随手写的口吻）</DESC>
 <EMOJI_TAG>合集情绪标签、只能从上方 5 个里选一个、不要其他</EMOJI_TAG>
 
 【铁律】简体中文输出。不要 JSON / markdown。`;
 
         try {
             const raw = await this._callLLM(prompt);
-            const name = (raw.match(/<NAME>([\s\S]*?)<\/NAME>/) || [])[1]?.trim();
-            const description = (raw.match(/<DESC>([\s\S]*?)<\/DESC>/) || [])[1]?.trim();
-            const emojiTag = (raw.match(/<EMOJI_TAG>([\s\S]*?)<\/EMOJI_TAG>/) || [])[1]?.trim();
+            const name = (raw.match(/<NAME>([\s\S]*?)<\/NAME>/i) || [])[1]?.trim();
+            const description = (raw.match(/<DESC>([\s\S]*?)<\/DESC>/i) || [])[1]?.trim();
+            const emojiTag = (raw.match(/<EMOJI_TAG>([\s\S]*?)<\/EMOJI_TAG>/i) || [])[1]?.trim();
             if (!name) return null;
             return {
                 name,
@@ -3337,11 +3621,6 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
                 </div>
                 <div class="lof-settings-section">
                     <div class="lof-settings-section-title">${I18n.t('lofter.settings_section_display', '显示')}</div>
-                    <label class="lof-settings-row">
-                        <span class="lof-settings-row-label">${I18n.t('lofter.settings_show_invalid', '显示已失效的文章')}</span>
-                        <input type="checkbox" id="lofSettingsShowInvalid" ${s.showInvalidArticles ? 'checked' : ''}>
-                    </label>
-                    <div class="lof-settings-hint">${I18n.t('lofter.settings_show_invalid_hint', '关闭后我的喜欢 / 收藏中已被作者删除的文章占位卡片不再显示')}</div>
                     <label class="lof-settings-row">
                         <span class="lof-settings-row-label">${I18n.t('lofter.settings_default_view', '默认视图')}</span>
                         <select id="lofSettingsDefaultView" class="lof-settings-select">
@@ -3753,11 +4032,9 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         if (!ld) return;
         const autoGenEl = document.getElementById('lofSettingsAutoGen');
         const autoGenCountEl = document.getElementById('lofSettingsAutoGenCount');
-        const showInvalidEl = document.getElementById('lofSettingsShowInvalid');
         const defaultViewEl = document.getElementById('lofSettingsDefaultView');
         if (autoGenEl) ld.settings.autoGenOnNewPlot = autoGenEl.checked;
         if (autoGenCountEl) ld.settings.autoGenCount = Math.max(1, Math.min(5, parseInt(autoGenCountEl.value) || 2));
-        if (showInvalidEl) ld.settings.showInvalidArticles = showInvalidEl.checked;
         if (defaultViewEl) ld.settings.defaultViewMode = defaultViewEl.value;
         const chapterLenEl = document.getElementById('lofSettingsChapterLen');
         if (chapterLenEl) ld.settings.chapterLength = chapterLenEl.value;
@@ -3767,7 +4044,8 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
     },
 
     // ========== 剧情更新自动生成（forum.js 的 hook 调用此函数）==========
-    async _autoGenerateOnPlot(count = 2) {
+    // plotSummary（v2.305.0）：forum-plot 拼好的「标题 — 正文前 120 字」，给短文当事实行（和微博同一份）
+    async _autoGenerateOnPlot(count = 2, plotSummary = '') {
         const ld = AppState.data.lofterData;
         if (!ld) return;
         if (this._genLock || this._chapterLock) return;
@@ -3783,11 +4061,13 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
             let remaining = count;
 
             // ① 新合集
+            let justCreatedId = null;
             if (remaining > 0 && collections.length < 2 && writers.length > 0) {
                 const eligible = writers.filter(w => (w.lofter?.articleCount || 0) >= 1);
                 if (eligible.length > 0) {
                     const picked = eligible[Math.floor(Math.random() * eligible.length)];
-                    await this._generateLofterCollection(picked);
+                    const created = await this._generateLofterCollection(picked);
+                    if (created) justCreatedId = created.id;
                     remaining--;
                 }
             }
@@ -3796,7 +4076,9 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
             //     v2.178.0 P2 2-4 改用 _getCollectionAuthor —— oneoff 合集派生虚拟作者可续，
             //     npc 合集作者已删号则 _getCollectionAuthor 返回 null 照样跳过，两个条件都保住）
             if (remaining > 0 && collections.length > 0) {
-                const liveCollections = collections.filter(c => !!this._getCollectionAuthor(c));
+                // v2.305.0 跳过已完结（番外由玩家自己点「续写番外」）和本轮刚开的那本
+                const liveCollections = (ld.collections || []).filter(c =>
+                    !!this._getCollectionAuthor(c) && c.status !== 'finished' && c.id !== justCreatedId);
                 if (liveCollections.length > 0) {
                     const target = liveCollections[Math.floor(Math.random() * liveCollections.length)];
                     if ((target.chapterCount || 0) < 10) {  // v2.73.9: 防 undefined（老存档合集没 chapterCount 字段、undefined < 10 是 false → 永远跳过续章）
@@ -3808,33 +4090,11 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
 
             // ③ 短文
             if (remaining > 0) {
-                await this._generateLofterShorts(Math.max(3, remaining * 2));
+                await this._generateLofterShorts(Math.max(3, remaining * 2), null, null, null, plotSummary ? { plotSummary } : null);
             }
         } catch (e) {
             console.warn('[Lofter autoGen on plot]', e);
         }
-    },
-
-    // ========== 合集自动创建机制 ==========
-    // 触发时机：① init 时 fan_writers 多 + 合集池空 → 随机创建 1 个；② Phase 4 autoGen
-    async _maybeAutoCreateCollection() {
-        if (this._chapterLock) return;
-        const ld = AppState.data.lofterData;
-        if (!ld) return;
-        const existingCount = (ld.collections || []).length;
-        // 已经有 >= 3 个合集就不再自动创建（避免堆太多）
-        if (existingCount >= 3) return;
-
-        const writers = (AppState.data.weiboData?.fanFriends || []).filter(f =>
-            f.lofter?.enabled !== false && f.type === 'fan_writer'
-        );
-        if (writers.length === 0) return;
-
-        // 挑一个 articleCount > 1 的 writer（保证有"基础粉丝"再开连载）
-        const eligible = writers.filter(w => (w.lofter?.articleCount || 0) >= 1);
-        if (eligible.length === 0) return;
-        const picked = eligible[Math.floor(Math.random() * eligible.length)];
-        await this._generateLofterCollection(picked);
     },
 
     _renderCollectionChapterRow(article, currentReadingId, viewMode) {
@@ -3909,7 +4169,7 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
                         <div class="lof-me-stat-num">${followerCount}</div>
                         <div class="lof-me-stat-label">${I18n.t('lofter.stat_followers', '粉丝')}</div>
                     </div>
-                    <div class="lof-me-stat">
+                    <div class="lof-me-stat lof-me-stat-link" id="lofMeFollowingStat" role="button">
                         <div class="lof-me-stat-num">${followingCount}</div>
                         <div class="lof-me-stat-label">${I18n.t('lofter.stat_following', '关注')}</div>
                     </div>
@@ -3953,18 +4213,31 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
                 <div class="lof-me-section">
                     <div class="lof-me-section-title">${I18n.t('lofter.me_section_messages', '我的消息')}</div>
                     <div class="lof-me-msg-grid">
-                        ${this._renderMeMsgItem('heart', '收到的喜欢', 'lofter.msg_received_likes')}
-                        ${this._renderMeMsgItem('chat-bubble', '评论', 'lofter.msg_comments')}
-                        ${this._renderMeMsgItem('chat', '聊天', 'lofter.msg_chats')}
-                        ${this._renderMeMsgItem('bell', '通知', 'lofter.msg_notifications')}
+                        ${this._renderMeMsgItem('heart', '收到的喜欢', 'lofter.msg_received_likes', 'likes')}
+                        ${this._renderMeMsgItem('chat-bubble', '评论', 'lofter.msg_comments', 'comments')}
+                        ${this._renderMeMsgItem('chat', '聊天', 'lofter.msg_chats', 'chats')}
+                        ${this._renderMeMsgItem('bell', '通知', 'lofter.msg_notifications', 'notifications')}
                     </div>
-                </div>
-                <div class="lof-me-section">
-                    <div class="lof-me-section-title">${I18n.t('lofter.me_section_creator', '创作者中心')}</div>
-                    <div class="lof-me-creator-note">${I18n.t('lofter.creator_center_note', '创作者中心不在仿真范围内、若想发表创作请使用真实 lofter 平台')}</div>
                 </div>
             </div>
         `;
+
+        // L拿3 关注数 → 关注页（关注子 tab）
+        const followingStat = body.querySelector('#lofMeFollowingStat');
+        if (followingStat) followingStat.onclick = () => {
+            this._followSubTab = 'following';
+            this.switchTab('follow');
+        };
+        // 我的消息四宫格（聊天这次不做、仍是提示）
+        body.querySelectorAll('.lof-me-msg-item[data-msg]').forEach(btn => {
+            btn.onclick = () => {
+                const m = btn.dataset.msg;
+                if (m === 'likes') this._openMsgLikes();
+                else if (m === 'comments') this._openMsgComments();
+                else if (m === 'notifications') this._openMsgNotifications();
+                else Utils.showToast(I18n.t('lofter.toast_msg_coming_soon', '消息功能 Phase 4 上线'));
+            };
+        });
 
         // v2.73.9: update banner 走 addEventListener + data-attr，避免 inline onclick 拼字符串
         const updateBanner = body.querySelector('.lof-me-update-banner');
@@ -3976,7 +4249,7 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         }
     },
 
-    _renderMeMsgItem(iconKey, fallbackLabel, i18nKey) {
+    _renderMeMsgItem(iconKey, fallbackLabel, i18nKey, msgKey) {
         const icons = {
             heart: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>',
             'chat-bubble': '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
@@ -3984,36 +4257,172 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
             bell: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>'
         };
         return `
-            <button class="lof-me-msg-item" onclick="Utils.showToast(I18n.t('lofter.toast_msg_coming_soon', '消息功能 Phase 4 上线'))">
+            <button class="lof-me-msg-item" data-msg="${msgKey}">
                 <div class="lof-me-msg-icon">${icons[iconKey] || ''}</div>
                 <div class="lof-me-msg-label">${I18n.t(i18nKey, fallbackLabel)}</div>
             </button>
         `;
     },
 
-    // 最近订阅更新横幅（找最新订阅合集的最新章节）
+    // 最近订阅更新横幅：取「通知」列表的第一条（两处同一口径）
     _getLatestUpdateNotif() {
-        const ld = AppState.data.lofterData;
-        if (!ld) return null;
-        const subColIds = ld.subscribedCollectionIds || [];
-        if (subColIds.length === 0) return null;
-
-        let latestArticle = null;
-        let latestCollection = null;
-        (ld.articles || []).forEach(a => {
-            if (!a.collectionId || !subColIds.includes(a.collectionId)) return;
-            if (!latestArticle || (a.createdAt || 0) > (latestArticle.createdAt || 0)) {
-                latestArticle = a;
-                latestCollection = (ld.collections || []).find(c => c.id === a.collectionId);
-            }
-        });
-        if (!latestArticle || !latestCollection) return null;
+        const first = this._collectionUpdateNotifs()[0];
+        if (!first) return null;
+        const c = first.collection;
         return {
-            text: I18n.t('lofter.update_notif_text', { name: latestCollection.name }),
-            color: latestCollection.coverColor || '#1abc9c',
-            letter: ((latestCollection.name || '')[0] || 'C'),
-            articleId: latestArticle.id  // v2.73.9: 不再返回拼好的 onclick 字符串、由 render 入口绑 addEventListener
+            text: I18n.t('lofter.update_notif_text', { name: c.name }),
+            color: c.coverColor || '#1abc9c',
+            letter: ((c.name || '')[0] || 'C'),
+            articleId: first.article.id  // v2.73.9: 不再返回拼好的 onclick 字符串、由 render 入口绑 addEventListener
         };
+    },
+
+    // ========== 我的消息（L21 / L22 / L24，全部从现有数据推出来、不调模型）==========
+
+    // L24 通知：只有「订阅的合集更新了」一种。订阅的合集里、订阅之后发的章节，新的在前；
+    // 老存档的订阅没有记订阅时间 → 这本合集的章节全列（和原来横幅的口径一致）。
+    _collectionUpdateNotifs(limit = 50) {
+        const ld = AppState.data.lofterData;
+        if (!ld) return [];
+        const subIds = Array.isArray(ld.subscribedCollectionIds) ? ld.subscribedCollectionIds : [];
+        if (!subIds.length) return [];
+        const subAt = (ld.subscribedCollectionAt && typeof ld.subscribedCollectionAt === 'object') ? ld.subscribedCollectionAt : {};
+        const cols = new Map((ld.collections || []).filter(c => c && subIds.includes(c.id)).map(c => [c.id, c]));
+        return (ld.articles || [])
+            .filter(a => a && a.collectionId && cols.has(a.collectionId)
+                && (a.createdAt || 0) >= (Number(subAt[a.collectionId]) || 0))
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+            .slice(0, limit)
+            .map(a => ({ article: a, collection: cols.get(a.collectionId) }));
+    },
+
+    _openMsgNotifications() {
+        const list = this._collectionUpdateNotifs();
+        const listHtml = list.length
+            ? `<div class="lof-sub-list">${list.map(({ article, collection }) => `
+                <div class="lof-sub-col-row lof-msg-row" data-article-id="${this._escapeHtml(article.id)}">
+                    <div class="lof-sub-col-cover" style="background:${collection.coverColor || '#1abc9c'}">${this._escapeHtml((collection.name || '?')[0])}</div>
+                    <div class="lof-sub-col-meta">
+                        <div class="lof-msg-text">${this._escapeHtml(I18n.t('lofter.notif_col_update', { name: collection.name || '', n: article.chapterNum || '?' }))}</div>
+                        <div class="lof-msg-quote">${this._escapeHtml(article.title || I18n.t('lofter.untitled', '（无标题）'))}</div>
+                        <div class="lof-sub-col-stats">${this._formatTime(article.createdAt)}</div>
+                    </div>
+                </div>`).join('')}</div>`
+            : `<div class="lof-sub-empty">${I18n.t('lofter.notif_empty', '暂时没有新通知')}</div>`;
+        this._openMsgSubScreen('lofMsgNotifSubScreen', I18n.t('lofter.msg_notifications', '通知'), listHtml);
+    },
+
+    // L22 评论：作者对「我的评论」的回复。直接从各篇 commentsList 推出来（回复带 replyToCommentId + isOpReply），
+    // 所以老存档里已经有的回复自动回溯、不用迁移。生成中的占位（_loading）不算。
+    _commentReplies() {
+        const ld = AppState.data.lofterData;
+        if (!ld) return [];
+        const out = [];
+        (ld.articles || []).forEach(article => {
+            const list = Array.isArray(article?.commentsList) ? article.commentsList : [];
+            const mine = new Map(list.filter(c => c && c.from === 'me' && c.id).map(c => [c.id, c]));
+            if (!mine.size) return;
+            list.forEach(c => {
+                if (!c || c._loading || c.from === 'me' || !c.isOpReply) return;
+                const my = mine.get(c.replyToCommentId);
+                if (my) out.push({ article, reply: c, myComment: my });
+            });
+        });
+        return out.sort((a, b) => (b.reply.createdAt || 0) - (a.reply.createdAt || 0));
+    },
+
+    _openMsgComments() {
+        const fans = AppState.data.weiboData?.fanFriends || [];
+        const list = this._commentReplies();
+        const listHtml = list.length
+            ? `<div class="lof-sub-list">${list.map(({ article, reply, myComment }) => {
+                const npc = reply.npcId ? fans.find(f => f.id === reply.npcId) : null;
+                const gone = !!reply.npcId && !npc;   // 有 id 却查不到人 = 已删号，和评论区一样不露原名
+                const name = gone ? I18n.t('lofter.deleted_author', '已注销作者') : (npc?.name || reply.author || I18n.t('lofter.deleted_author', '已注销作者'));
+                const color = gone ? '#bcbcc4' : (npc?.avatarColor || this._colorFromString(name));
+                const title = article.title || String(article.content || '').replace(/\s+/g, ' ').slice(0, 20);
+                return `
+                <div class="lof-sub-col-row lof-msg-row" data-article-id="${this._escapeHtml(article.id)}">
+                    <div class="lof-sub-col-cover lof-round-cover" style="background:${color}">${this._escapeHtml((name || '?')[0])}</div>
+                    <div class="lof-sub-col-meta">
+                        <div class="lof-sub-col-name">${this._escapeHtml(name)} <span class="lof-msg-action">${I18n.t('lofter.msg_replied_you', '回复了你的评论')}</span></div>
+                        <div class="lof-msg-text">${this._escapeHtml(reply.content || '')}</div>
+                        <div class="lof-msg-quote">${this._escapeHtml(myComment.content || '')}</div>
+                        <div class="lof-sub-col-stats">${this._formatTime(reply.createdAt)}${title ? ' · ' + this._escapeHtml(title) : ''}</div>
+                    </div>
+                </div>`;
+            }).join('')}</div>`
+            : `<div class="lof-sub-empty">${I18n.t('lofter.msg_comments_empty', '还没有收到评论')}</div>`;
+        this._openMsgSubScreen('lofMsgCommentsSubScreen', I18n.t('lofter.msg_comments', '评论'), listHtml);
+    },
+
+    // L21 收到的喜欢：用户在 Lofter 里不发文，目前没有「我的文章被喜欢」的数据来源 → 只显示空状态（不发明后台机制）
+    _openMsgLikes() {
+        this._openMsgSubScreen('lofMsgLikesSubScreen', I18n.t('lofter.msg_received_likes', '收到的喜欢'),
+            `<div class="lof-sub-empty">${I18n.t('lofter.msg_likes_empty', '还没有收到喜欢')}</div>`);
+    },
+
+    _openMsgSubScreen(id, title, listHtml) {
+        const node = this._openSubScreen(id, `
+            <div class="lof-sub-bar">
+                <button class="lof-sub-back" data-back="1">‹</button>
+                <div class="lof-sub-title">${this._escapeHtml(title)}</div>
+                <span></span>
+            </div>
+            <div class="lof-sub-scroll">${listHtml}</div>
+        `);
+        if (!node) return null;
+        const back = node.querySelector('[data-back]');
+        if (back) back.onclick = () => this._closeSubScreen(id);
+        node.querySelectorAll('.lof-msg-row[data-article-id]').forEach(row => {
+            row.onclick = () => this.openArticleDetail(row.dataset.articleId);
+        });
+        return node;
+    },
+
+    // ========== L11 全部标签：已有文章里出现过的所有标签（按篇数排），点进 Tag 页 ==========
+    _allTags() {
+        const ld = AppState.data.lofterData || {};
+        const counts = new Map();
+        (ld.articles || []).forEach(a => {
+            if (!a || a.isInvalid) return;
+            new Set(a.tags || []).forEach(t => {
+                if (!t) return;
+                counts.set(t, (counts.get(t) || 0) + 1);
+            });
+        });
+        return [...counts.entries()]
+            .map(([tag, count]) => ({ tag, count }))
+            .sort((x, y) => (y.count - x.count) || String(x.tag).localeCompare(String(y.tag)));
+    },
+
+    _openAllTags() {
+        const ld = AppState.data.lofterData || {};
+        const subscribed = new Set(ld.subscribedTags || []);
+        const tags = this._allTags();
+        const listHtml = tags.length
+            ? `<div class="lof-sub-list">${tags.map(({ tag, count }) => `
+                <div class="lof-sub-col-row lof-all-tag-row" data-tag="${this._escapeHtml(tag)}">
+                    <div class="lof-sub-col-meta">
+                        <div class="lof-sub-col-name"># ${this._escapeHtml(tag)}</div>
+                        <div class="lof-sub-col-stats">${I18n.t('lofter.article_count', { n: count })}${subscribed.has(tag) ? ' · ' + I18n.t('lofter.btn_subscribed', '已订阅') : ''}</div>
+                    </div>
+                    <div class="lof-sub-tag-arrow">›</div>
+                </div>`).join('')}</div>`
+            : `<div class="lof-sub-empty">${I18n.t('lofter.all_tags_empty', '还没有任何标签')}</div>`;
+        const node = this._openSubScreen('lofAllTagsSubScreen', `
+            <div class="lof-sub-bar">
+                <button class="lof-sub-back" id="lofAllTagsBack">‹</button>
+                <div class="lof-sub-title">${I18n.t('lofter.filter_all_tags', '全部标签')}</div>
+                <span></span>
+            </div>
+            <div class="lof-sub-scroll">${listHtml}</div>
+        `);
+        if (!node) return;
+        document.getElementById('lofAllTagsBack').onclick = () => this._closeSubScreen('lofAllTagsSubScreen');
+        node.querySelectorAll('.lof-all-tag-row').forEach(row => {
+            row.onclick = () => { if (row.dataset.tag) this.openTagDetail(row.dataset.tag); };
+        });
     },
 
     // ========== Phase 2b: 喜欢/收藏 / 足迹 / 稍后再看 sub-screens ==========
@@ -4039,7 +4448,7 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
                     <button class="lof-sub-tab ${tab === 'liked' ? 'active' : ''}" data-tab="liked">${I18n.t('lofter.my_liked', '我的喜欢')}</button>
                     <button class="lof-sub-tab ${tab === 'favorited' ? 'active' : ''}" data-tab="favorited">${I18n.t('lofter.my_favorited', '我的收藏')}</button>
                 </div>
-                <button class="lof-sub-search" onclick="Lofter.openSearch()" aria-label="search">
+                <button class="lof-sub-search" id="lofLikesSearch" aria-label="search">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                 </button>
             </div>
@@ -4065,6 +4474,9 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
             };
         });
         document.getElementById('lofLikesViewToggle').onclick = () => this._toggleViewMode('lofLikesSubScreen');
+        // L拿8：只在当前这一栏（我的喜欢 / 我的收藏）里搜
+        const likesSearch = document.getElementById('lofLikesSearch');
+        if (likesSearch) likesSearch.onclick = () => this.openSearch('', { idScope: tab });
         node.querySelectorAll('.lof-article-thumb, .lof-article-list-row').forEach(el => {
             el.onclick = () => {
                 const id = el.dataset.articleId;
@@ -4280,6 +4692,14 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         const arts = (ld.articles || []).filter(a => a && !a.isInvalid);
         const hitArticle = a => [a.title, a.summary, a.content, a.authorName, ...(a.tags || [])]
             .some(f => (f || '').toLowerCase().includes(q));
+        // L拿8 喜欢/收藏页的搜索：只在我的喜欢（liked）或我的收藏（favorited）里搜文章
+        if (opts.idScope === 'liked' || opts.idScope === 'favorited') {
+            const ids = new Set((opts.idScope === 'liked' ? ld.myLikedArticleIds : ld.myFavoritedArticleIds) || []);
+            return {
+                tags: [], collections: [],
+                articles: arts.filter(a => ids.has(a.id)).filter(hitArticle).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0))
+            };
+        }
         if (opts.tagScope) {
             const inScope = arts.filter(a => (a.tags || []).includes(opts.tagScope));
             return {
@@ -4299,14 +4719,20 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
     },
 
     openSearch(initialQuery = '', opts = {}) {
-        const tagScope = opts.tagScope || null;
+        const idScope = (opts.idScope === 'liked' || opts.idScope === 'favorited') ? opts.idScope : null;
+        const tagScope = idScope ? null : (opts.tagScope || null);
+        const scope = idScope ? { idScope } : (tagScope ? { tagScope } : {});
+        const placeholder = idScope === 'liked' ? I18n.t('lofter.search_placeholder_liked', '搜我的喜欢…')
+            : idScope === 'favorited' ? I18n.t('lofter.search_placeholder_favorited', '搜我的收藏…')
+            : tagScope ? I18n.t('lofter.search_placeholder_scope', '圈内搜文章…')
+            : I18n.t('lofter.search_placeholder', '搜 tag、文章、合集…');
         this._openSubScreen('lofSearchSubScreen', `
             <div class="lof-tag-bar">
                 <button class="lof-sub-back" id="lofSearchBack">‹</button>
                 <div class="lof-search-box">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                     ${tagScope ? `<span class="lof-search-scope">${this._escapeHtml(tagScope)}</span>` : ''}
-                    <input id="lofSearchInput" type="text" placeholder="${tagScope ? I18n.t('lofter.search_placeholder_scope', '圈内搜文章…') : I18n.t('lofter.search_placeholder', '搜 tag、文章、合集…')}">
+                    <input id="lofSearchInput" type="text" placeholder="${placeholder}">
                     <button id="lofSearchClear" style="display:none" aria-label="clear">✕</button>
                 </div>
             </div>
@@ -4318,11 +4744,11 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         input.oninput = () => {
             clearTimeout(this._searchDebounce);
             clearBtn.style.display = input.value ? 'block' : 'none';
-            this._searchDebounce = setTimeout(() => this._renderSearchResults(input.value, tagScope), 150);
+            this._searchDebounce = setTimeout(() => this._renderSearchResults(input.value, scope), 150);
         };
-        clearBtn.onclick = () => { input.value = ''; clearBtn.style.display = 'none'; this._renderSearchResults('', tagScope); input.focus(); };
+        clearBtn.onclick = () => { input.value = ''; clearBtn.style.display = 'none'; this._renderSearchResults('', scope); input.focus(); };
         if (initialQuery) { input.value = initialQuery; clearBtn.style.display = 'block'; }
-        this._renderSearchResults(initialQuery, tagScope);
+        this._renderSearchResults(initialQuery, scope);
         input.focus();
     },
 
@@ -4336,15 +4762,19 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         return (start > 0 ? '…' : '') + c.slice(start, end) + (end < c.length ? '…' : '');
     },
 
-    _renderSearchResults(query, tagScope) {
+    // scope：{ tagScope } 圈内搜 / { idScope } 喜欢·收藏里搜 / 旧调用传字符串 = tagScope
+    _renderSearchResults(query, scope) {
         const box = document.getElementById('lofSearchResults');
         if (!box) return;
+        const opts = (scope && typeof scope === 'object') ? scope : { tagScope: scope || null };
         const q = (query || '').trim();
         if (!q) {
-            box.innerHTML = `<div class="lof-search-empty">${I18n.t('lofter.search_hint', '输入关键词，搜 tag、文章、合集')}</div>`;
+            box.innerHTML = `<div class="lof-search-empty">${opts.idScope
+                ? I18n.t('lofter.search_hint_mine', '输入关键词，搜标题、正文、作者、标签')
+                : I18n.t('lofter.search_hint', '输入关键词，搜 tag、文章、合集')}</div>`;
             return;
         }
-        const r = this._searchLocal(q, { tagScope });
+        const r = this._searchLocal(q, opts);
         if (!r.tags.length && !r.articles.length && !r.collections.length) {
             box.innerHTML = `<div class="lof-search-empty">${I18n.t('lofter.search_no_result', '没有找到相关内容')}</div>`;
             return;

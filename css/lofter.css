@@ -1780,6 +1780,10 @@
 .lof-tag-filter-icon {
     padding: 5px 8px;
 }
+/* 「最新」下的静态按钮：不可点，不显示手型 */
+.lof-tag-filter-chip-static {
+    cursor: default;
+}
 
 .lof-tag-body {
     flex: 1;
@@ -2733,7 +2737,8 @@
 .lof-detail-author-head[data-npc-id],
 .lof-sub-author-head[data-npc-id],
 .lof-tag-author-mini[data-npc-id],
-.lof-comment-row[data-npc-id],
+.lof-comment-row[data-npc-id] .lof-comment-avatar,
+.lof-comment-row[data-npc-id] .lof-comment-name,
 .lof-update-avatar-wrap {
     cursor: pointer;
 }
@@ -2853,3 +2858,70 @@
 .lof-edit-value { flex: 1; font-size: 14px; color: var(--text-secondary); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lof-edit-chevron { color: var(--text-tertiary); }
 .lof-edit-title { flex: 1; text-align: center; font-size: 16px; font-weight: 600; color: var(--text-primary); padding-right: 28px; }
+
+/* ========== 占位按钮做成真的（Lofter）========== */
+/* 卡片心形 / 评论心形：可点 */
+.lof-act-like { cursor: pointer; }
+.lof-comment-like { cursor: pointer; }
+.lof-comment-like.liked { color: #ff6b9d; }
+[data-theme="night-sky"] .lof-comment-like.liked { color: #ff8eb0; }
+
+/* 「我的」页关注数可点 */
+.lof-me-stat-link { cursor: pointer; }
+
+/* Tag 页补文按钮（文章少于 5 篇时、在列表下方） */
+.lof-tag-seed-more {
+    display: flex;
+    justify-content: center;
+    padding: 16px 0 8px;
+}
+.lof-tag-seed-btn:disabled,
+#lofColFirstChBtn:disabled { opacity: 0.55; cursor: default; }
+
+/* 列表子页（全部标签 / 合集粮单 / 我圈太太 / 我的消息）共用滚动区 */
+.lof-sub-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    background: var(--bg-card, #fff);
+}
+[data-theme="night-sky"] .lof-sub-scroll { background: #1a1a1f; }
+.lof-round-cover { border-radius: 50%; }
+.lof-msg-row { align-items: flex-start; }
+.lof-msg-action {
+    font-weight: 400;
+    color: var(--text-secondary, #888);
+    font-size: 12px;
+}
+.lof-msg-text {
+    font-size: 14px;
+    color: var(--text-primary, #1a1a1a);
+    line-height: 1.5;
+    margin-bottom: 6px;
+    word-break: break-word;
+}
+.lof-msg-quote {
+    font-size: 12px;
+    color: var(--text-secondary, #888);
+    background: #fff;
+    border: 1px solid #ecedf0;
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 6px;
+    line-height: 1.45;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+[data-theme="night-sky"] .lof-msg-action,
+[data-theme="night-sky"] .lof-sub-col-stats { color: #9a9a9f; }
+[data-theme="night-sky"] .lof-msg-text { color: #e8e8ec; }
+[data-theme="night-sky"] .lof-msg-quote {
+    background: #1a1a1f;
+    border-color: #2a2a30;
+    color: #9a9a9f;
+}
+[data-theme="night-sky"] .lof-sub-empty { color: #6a6a72; }
