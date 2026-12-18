@@ -352,8 +352,8 @@
         }
     }
     async function doAuth() {
-        const user = document.getElementById('auth-user').value.trim();
-        const pass = document.getElementById('auth-pass').value.trim();
+        const user = document.getElementById('auth-user').value.normalize('NFKC').trim();
+        const pass = document.getElementById('auth-pass').value.normalize('NFKC').trim();
         const msg = document.getElementById('auth-msg');
         const btn = document.getElementById('auth-btn');
         if (!user || !pass) { msg.textContent = 'Please enter both fields'; return; }
@@ -370,7 +370,7 @@
                 document.getElementById('auth-screen').style.display = 'none';
                 document.getElementById('desktop').classList.add('active');
             } else {
-                msg.textContent = 'Invalid or already used code';
+                msg.textContent = 'Incorrect username or password';
             }
         } catch(e) {
             msg.textContent = 'Connection error';
