@@ -358,8 +358,10 @@ const Weibo = {
             if (lofterOk) extras += `<div class="wb-long-link" data-lofter-id="${this._escapeHtml(lofterId)}"><span>${I18n.t('weibo.long_full_text', '全文')} →</span> <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> <span>${I18n.t('weibo.long_web_link', '网页链接')}</span></div>`;
         }
         if (post.type === 'image' && post.images?.length) {
+            // v2.312 画手配图：有 image 的帖用图框（图回来后原地替换）
+            const frame = (post.image && typeof CnImage !== 'undefined') ? CnImage.frameHtml('weibo', post, 'post') : '';
             const grid = post.images.slice(0, 9).map(_ => '<div class="wb-img-placeholder"></div>').join('');
-            extras += `<div class="wb-img-grid wb-img-grid-${Math.min(post.images.length, 9)}">${grid}</div>`;
+            extras += frame || `<div class="wb-img-grid wb-img-grid-${Math.min(post.images.length, 9)}">${grid}</div>`;
         }
         // v2.72.7: 转发链渲染（支持三种 quote 来源、可叠加中间链）
         // ① post.repostId 指向 wd.posts 里的真原博（用户主动转发或老数据）
@@ -913,6 +915,7 @@ const Weibo = {
         const who = npc
             ? `你是中国微博用户「${npc.name}」(@${npc.handle})、type=${npc.type || 'daily_fan'}、简介：${npc.bio || ''}${tags.length ? '、偏好：' + tags.join('、') : ''}。`
             : `你是中国微博用户「${name}」。`;
+        const imgBrief = (typeof CnImage !== 'undefined') ? CnImage.briefOf(post) : '';
         const prompt = `${who}
 
 【世界观】
@@ -921,7 +924,7 @@ ${this._snsRulesBlock()}${this._getMerchGate().promptGateText}
 
 你发了一条微博：
 ${String(post.content || '').slice(0, 300)}
-${(post.images || []).length ? '（这条博带了图、但不要描述图里的具体内容）\n' : ''}
+${imgBrief ? `【配图】图上画的是：${imgBrief}（可以说到画面，但不编这里没写的细节；不是每条评论都要提图）\n` : (post.images || []).length ? '（这条博带了图、但不要描述图里的具体内容）\n' : ''}
 有人在评论区说：「${String(userText || '').slice(0, 200)}」
 请以博主的身份回复这条评论、按你的人设和这条博的内容来。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
@@ -1427,7 +1430,9 @@ REPOSTS: [转发数]
             if (authorObj?.bio) postCtxLines.push(`【博主简介】${authorObj.bio}`);
             if (post.repostQuote) postCtxLines.push(`【被转发的原博】${post.repostQuote.author}：${String(post.repostQuote.content || '').slice(0, 200)}`);
             if ((post.repostChain || []).length) postCtxLines.push(`【转发链】${post.repostChain.map(c => `//@${c.author}: ${c.content}`).join(' ')}`);
-            if ((post.images || []).length) postCtxLines.push('【配图】这条博带了图、评论者看得到图、但你不知道图的具体内容，不要描述画面细节');
+            const imgBrief = (typeof CnImage !== 'undefined') ? CnImage.briefOf(post) : '';
+            if (imgBrief) postCtxLines.push(`【配图】图上画的是：${imgBrief}（可以说到画面，但不编这里没写的细节；不是每条评论都要提图）`);
+            else if ((post.images || []).length) postCtxLines.push('【配图】这条博带了图、评论者看得到图、但你不知道图的具体内容，不要描述画面细节');
             const postCtx = postCtxLines.length ? postCtxLines.join('\n') + '\n' : '';
             const opSection = isUserPost
                 ? `【博主回复】这条是用户本人发的博、不要写博主的回复（不要输出 IS_OP: true）。`
@@ -2964,6 +2969,7 @@ CONTENT: [评论本文]
         });
         posts.forEach(p => wd.posts.unshift(p));
         Utils.saveData();
+        if (typeof CnImage !== 'undefined') CnImage.generate('weibo', posts);
         return posts.length;
     },
 
@@ -2983,6 +2989,9 @@ CONTENT: [评论本文]
             .slice(0, 6)
             .map(p => `・${String(p.content || '').replace(/\n/g, ' ').slice(0, 40)}`);
         const existingBlock = existing.length ? `\n【超话里已经有的帖（不要重复这些内容）】\n${existing.join('\n')}\n` : '';
+
+        // v2.312 画手配图：没启用、或这批没有画手时是 null，下面几处都不加东西
+        const img = (typeof CnImage !== 'undefined') ? CnImage.promptParts('weibo', npcs) : null;
 
         return `你在模拟中国微博「${topic.name}」超话（${topicTypeLabel}）内部的讨论流、按下方 NPC 列表生成 ${npcs.length} 条发在这个超话里的博文。
 
@@ -3013,14 +3022,14 @@ ${merchGate.promptGateText}
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许低浓度阴阳对家 CP、但不指向具体 NPC 真名）
 - 不主动提及现实政治 / 性别议题
 
-【铁律】必须使用简体中文输出、严禁繁体字 / 日语 / 英语整句。
+【铁律】必须使用简体中文输出、严禁繁体字 / 日语 / 英语整句。${img ? img.iron : ''}
 
 【严格输出格式】对每个 NPC 用 ---WEIBO--- 分隔：
 ---WEIBO---
 TAG: [N1]
 CONTENT:
 [微博正文]
-REPLY_1: [评论者昵称]|[简体中文评论]
+${img ? img.format + '\n' : ''}REPLY_1: [评论者昵称]|[简体中文评论]
 REPLY_2: [评论者昵称]|[简体中文评论]
 ...
 ---WEIBO---
@@ -3028,7 +3037,7 @@ TAG: [N2]
 ...
 
 评论数跟着博主热度和博文内容走、冷门的可以没有评论（那就不写 REPLY 行）；评论长短拉开、跟着帖子内容走。
-不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。`;
+不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。${img ? '\n\n' + img.rules : ''}`;
     },
 
     // ========== Tab 3: 消息（@/评论/赞/私信） ==========
@@ -3792,6 +3801,9 @@ ${existing}
             .map(t => `- ${t}: ${typeSpec[t] || typeSpec.daily_fan}`)
             .join('\n');
 
+        // v2.312 画手配图：没启用、或这批没有画手时是 null，下面几处都不加东西
+        const img = (typeof CnImage !== 'undefined') ? CnImage.promptParts('weibo', npcs) : null;
+
         return `你在模拟中国微博平台上同人圈用户的发博行为、要按下方 NPC 列表生成 ${npcs.length} 条微博、每个 NPC 各 1 条、顺序与列表对应。
 
 世界观背景：${worldCtx}
@@ -3819,7 +3831,7 @@ ${merchGate.promptGateText}
 - 不主动提及现实政治 / 性别议题
 ${dedupRule}
 
-【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句（极少数 ACG 圈通用缩写如 OOC 可保留）。
+【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句（极少数 ACG 圈通用缩写如 OOC 可保留）。${img ? img.iron : ''}
 
 【转发（少见）】
 - 大多数时候整批都没有转发；偶尔某个 NPC 转发一条虚拟原博、加上自己的转发评论
@@ -3831,7 +3843,7 @@ ${dedupRule}
 TAG: [N1]
 CONTENT:
 [微博正文、多行均可]
-REPLY_1: [评论者昵称]|[简体中文评论]
+${img ? img.format + '\n' : ''}REPLY_1: [评论者昵称]|[简体中文评论]
 REPLY_2: [评论者昵称]|[简体中文评论]
 ...
 ---WEIBO---
@@ -3853,7 +3865,7 @@ REPLY_1: [评论者昵称]|[简体中文评论]
 - 长短拉开、可以叠楼（连续几条相近情绪的短评）、可以跑题
 - 不要每条都夸博主、不要每条都喊老师、不要每条都跟主题强相关
 - 评论者昵称由你按中文圈风格随机起、不要复用上面 NPC 名
-- 不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。`;
+- 不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。${img ? '\n\n' + img.rules : ''}`;
     },
 
     // 解析 ---WEIBO--- 分隔块、按 TAG 反查 NPC、抽出 CONTENT + REPLY_1/2/3 评论
@@ -3868,7 +3880,7 @@ REPLY_1: [评论者昵称]|[简体中文评论]
             const npc = npcs[idx];
             if (!npc) continue;
             // CONTENT 抽到第一个 REPLY_ 之前（或 block 结尾）；转发字段被写在 CONTENT 后面时也截住、不混进正文
-            const contentMatch = block.match(/\**CONTENT\**\s*[:：]\**\s*([\s\S]*?)(?=\n\s*\**(?:REPLY_\d|TYPE|REPOST_ORIGIN|REPOST_CHAIN)\**\s*[:：]|$)/i);
+            const contentMatch = block.match(/\**CONTENT\**\s*[:：]\**\s*([\s\S]*?)(?=\n\s*\**(?:REPLY_\d|TYPE|REPOST_ORIGIN|REPOST_CHAIN|IMAGE_CHARS|IMAGE_BRIEF|IMAGE_TAGS)\**\s*[:：]|$)/i);
             const content = contentMatch ? contentMatch[1].trim() : '';
             if (!content) continue;
 
@@ -3914,14 +3926,15 @@ REPLY_1: [评论者昵称]|[简体中文评论]
                 if (!author || !text) continue;
                 replies.push({ author, content: text });
             }
-            result.push({ npc, content, replies, isRepost, repostQuote, repostChain });
+            const image = (typeof CnImage !== 'undefined') ? CnImage.imageFor('weibo', npc, block, isRepost) : null;
+            result.push({ npc, content, replies, isRepost, repostQuote, repostChain, ...(image ? { image } : {}) });
         }
         return result;
     },
 
     // 把解析出的块拼成 post 对象（含 inline replies）
     // v2.73.11: 接 batchIdx 第 2 参错开 createdAt（batch 同时生成的 N 条不再共用同一 now、feed 排序更自然）
-    _buildPostFromBlock({ npc, content, replies = [], isRepost = false, repostQuote = null, repostChain = [] }, batchIdx = 0) {
+    _buildPostFromBlock({ npc, content, replies = [], isRepost = false, repostQuote = null, repostChain = [], image = null }, batchIdx = 0) {
         const topicIds = this._extractTopicIds(content);
         const isLong = npc.type === 'fan_writer' && content.length > 150;
         const fc = npc.followerCount || 1000;
@@ -3964,6 +3977,7 @@ REPLY_1: [评论者昵称]|[简体中文评论]
             npcId: npc.id,
             content,
             images: !isRepost && npc.type === 'fan_artist' ? ['placeholder'] : [],
+            ...(image ? { image } : {}),
             type: postType,
             longContent: !isRepost && isLong ? content : null,
             lofterLinkSlug: !isRepost && isLong ? this._genShortSlug() : null,
@@ -4233,6 +4247,8 @@ REPLY_1: [评论者昵称]|[简体中文评论]
         const posts = blocks.map((b, i) => this._buildPostFromBlock(b, i));
         posts.forEach(p => AppState.data.weiboData.posts.unshift(p));
         Utils.saveData();
+        // 要在 renderHome 之前：同步段登记「生成中」，新帖第一眼才不会显示成「点一下重画」
+        if (typeof CnImage !== 'undefined') CnImage.generate('weibo', posts);
 
         if (this.currentTab === 'home') this.renderHome();
         return posts;
@@ -4338,6 +4354,7 @@ REPLY_1: [评论者昵称]|[简体中文评论]
             .map(c => String(c.content || '').replace(/\n/g, ' ').slice(0, 30))
             .concat((post.replies || []).map(r => String(r.content || '').replace(/\n/g, ' ').slice(0, 30)))
             .slice(-8);
+        const imgBrief = (typeof CnImage !== 'undefined') ? CnImage.briefOf(post) : '';
         const prompt = `你是中国微博用户「${npc.name}」(@${npc.handle})、type=${npc.type || 'daily_fan'}、简介：${npc.bio}${tags.length ? '、偏好：' + tags.join('、') : ''}。
 
 【世界观】
@@ -4347,7 +4364,7 @@ ${this._getMerchGate().promptGateText}
 
 你关注的「${authorName}」发了一条微博：
 ${String(post.content || '').slice(0, 300)}
-${(post.images || []).length ? '（这条博带了图、你看得到、但不要描述图里的具体内容）\n' : ''}${existing.length ? '评论区已经有人说了：' + existing.join(' / ') + '\n' : ''}
+${imgBrief ? `【配图】图上画的是：${imgBrief}（可以说到画面，但不编这里没写的细节；不是每条评论都要提图）\n` : (post.images || []).length ? '（这条博带了图、你看得到、但不要描述图里的具体内容）\n' : ''}${existing.length ? '评论区已经有人说了：' + existing.join(' / ') + '\n' : ''}
 请以你自己的口吻写一条评论回应这条微博${opts.mention ? '、评论里 @' + authorName : ''}。长短和语气按你的人设和这条博的内容来、不要和已有评论重复。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
 直接输出评论文字、不要引号、不要 prefix。`;

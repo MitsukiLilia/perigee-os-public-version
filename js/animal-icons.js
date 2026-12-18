@@ -20,6 +20,7 @@ const AnimalIcons = {
     'niconico':        'tv-island.webp',
     'weibo':           'weibo-flower.webp',
     'lofter':          'leaf-notebook.webp',
+    'encyclopedia':    'encyclopedia.webp',
     'writer':          'pen-letter.webp',
     'lyric-lab':       'vinyl-note.webp',
     'mercari':         'bag-heart.webp',

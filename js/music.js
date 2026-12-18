@@ -3,7 +3,7 @@
 // ═══════════════════════════════════════════════════════════
 // 数据模型：
 //   AppState.data.music = { songs: [...] }
-//   song = { id, title, songType, plotId, relatedNpcIds[], userPrompt,
+//   song = { id, title, songType, plotId, relatedNpcIds[], userPrompt, scene(插曲的使用场面), singer(存放送局时用户填，不进提示词),
 //            lyrics, stylePrompt, audioId,
 //            stage: 'lyrics-pending' | 'lyrics-done' | 'style-pending' | 'style-done' | 'audio-pending' | 'done' | 'error',
 //            error, savedToForumId, createdAt }
@@ -286,6 +286,13 @@ const Music = {
         plotSel.innerHTML = `<option value="">${this._escHtml(I18n.t('music.plot_none'))}</option>` + plots.map(p =>
             `<option value="${p.id}">${this._escHtml(p.title || I18n.t('music.untitled'))}</option>`
         ).join('');
+        // 使用场面（只有插曲填）：存到歌上，存入放送局时一起带过去
+        const sceneRow = document.getElementById('musicSceneRow');
+        const sceneInput = document.getElementById('musicScene');
+        if (sceneInput) sceneInput.value = '';
+        const syncScene = () => { if (sceneRow) sceneRow.style.display = typeSel.value === 'insert' ? '' : 'none'; };
+        typeSel.onchange = syncScene;
+        syncScene();
         // userPrompt
         document.getElementById('musicUserPrompt').value = '';
         document.getElementById('musicCreateModal').classList.add('active');
@@ -300,6 +307,7 @@ const Music = {
         const songType = document.getElementById('musicSongType').value;
         const plotId = document.getElementById('musicPlotId').value || null;
         const userPrompt = document.getElementById('musicUserPrompt').value.trim();
+        const scene = songType === 'insert' ? (document.getElementById('musicScene')?.value || '').trim() : '';
 
         const song = {
             id: Utils.generateId(),
@@ -308,6 +316,7 @@ const Music = {
             engine: 'suno',
             plotId,
             userPrompt,
+            scene,
             lyrics: '',
             stylePrompt: '',
             audioId: null,
@@ -321,10 +330,8 @@ const Music = {
         this.closeCreateModal();
         this.renderSongList();
         // 启动 pipeline（异步，不 await — UI 立即返回列表）
-        // 非纯音乐：歌词写完后停下来等用户确认；纯音乐没有歌词内容，直接连跑
-        const typeMeta = this.SONG_TYPES.find(t => t.value === songType) || {};
-        const stopAfter = typeMeta.isInstrumental ? null : 'lyrics';
-        this._runPipeline(song.id, { stopAfter });
+        // v2.307.0 起歌词写完直接接着出 Suno 风格标签（歌词本身已按 Suno 书式写好，中间不再停下来等确认）
+        this._runPipeline(song.id);
     },
 
     // ─── Pipeline ────────────────────────────────────────────
@@ -395,6 +402,10 @@ const Music = {
             briefParts.push('');
             briefParts.push(`[Anchor Episode] この曲が流れる位置：「${plot.title || ''}」（上のタイムラインの中の一話）。その時点に立って考える。`);
         }
+        if (song.scene) {
+            briefParts.push('');
+            briefParts.push(`[Scene] この曲が流れる場面：${song.scene}`);
+        }
         if (song.userPrompt) {
             briefParts.push('');
             briefParts.push('[User Direction]');
@@ -458,6 +469,7 @@ const Music = {
         }
         patch.lyrics = lyrics;
         patch.lyricsTranslation = '';
+        patch.savedToForumId = null;   // 歌词换了：新版本可以重新存入放送局（旧条目留着，用户自己决定删不删）
         patch.brief = brief;   // 这首歌的依頼書（重写歌词时会重新生成）
         this._setStage(songId, 'lyrics-done', patch);
     },
@@ -664,6 +676,9 @@ Now produce the single style line. Do NOT echo the inputs.`;
         const tlBusy = Utils.isLocked(`music-tl:${song.id}`);
         const tlOpen = this._tlOpenId === song.id;
         this._tlOpenId = null;
+        // 存过放送局、且那条情报还在（用户在放送局删掉后可以重新存）
+        const isSavedToBroadcast = !!song.savedToForumId
+            && (AppState.data.broadcast?.officialInfo || []).some(e => e.id === song.savedToForumId);
 
         container.innerHTML = `
             <div style="padding: 16px; max-width: 720px; margin: 0 auto;">
@@ -694,6 +709,9 @@ Now produce the single style line. Do NOT echo the inputs.`;
                     <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
                         <button onclick="Music.copyForSuno('${song.id}', 'style')" class="glass-btn primary" style="font-size: 13px;">${I18n.t('music.btn_copy_style')}</button>
                         ${!isInstrumental && song.lyrics ? `<button onclick="Music.copyForSuno('${song.id}', 'lyrics')" class="glass-btn primary" style="font-size: 13px;">${I18n.t('music.btn_copy_lyrics')}</button>` : ''}
+                        ${!isInstrumental && song.lyrics ? (isSavedToBroadcast
+                            ? `<button class="glass-btn" style="font-size: 13px;" disabled>${I18n.t('music.saved_to_broadcast')}</button>`
+                            : `<button onclick="Music.saveToBroadcast('${song.id}')" class="glass-btn" style="font-size: 13px;">${I18n.t('music.btn_save_to_broadcast')}</button>`) : ''}
                     </div>
                 ` : ''}
 
@@ -758,6 +776,85 @@ Now produce the single style line. Do NOT echo the inputs.`;
         const confirmKey = fromStage === 'lyrics' ? 'music.confirm_regen_lyrics' : 'music.confirm_regen_style';
         if (!confirm(I18n.t(confirmKey, { title: song.title }))) return;
         this._runPipeline(songId, { fromStage });
+    },
+
+    // 满意的歌词存进放送局的官方情报（公告类：主题曲/角色歌公开）。歌词原文照存，只去掉方括号的编曲指示行
+    // 先弹一个小框：演唱者由用户自己填（真实歌手名只进放送局，永远不进任何写词/曲风提示词）；插曲顺便确认使用场面
+    saveToBroadcast(songId) {
+        const song = AppState.data.music.songs.find(s => s.id === songId);
+        if (!song || !song.lyrics) return;
+        const list = AppState.data.broadcast?.officialInfo;
+        if (song.savedToForumId && (list || []).some(e => e.id === song.savedToForumId)) {
+            Utils.showToast(I18n.t('music.saved_to_broadcast'));
+            return;
+        }
+        const host = document.getElementById('lyric-lab') || document.body;
+        document.getElementById('musicSaveBcModal')?.remove();
+        const isInsert = song.songType === 'insert';
+        const node = document.createElement('div');
+        node.id = 'musicSaveBcModal';
+        node.className = 'modal-overlay active';
+        node.innerHTML = `
+            <div class="modal-window" style="max-width: 440px;">
+                <h3 style="margin-bottom: 14px;">${I18n.t('music.save_bc_title')}</h3>
+                <label style="display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px;">${I18n.t('music.field_singer')} <span style="font-weight: 400; opacity: 0.7;">${I18n.t('music.optional')}</span></label>
+                <input type="text" id="musicSaveBcSinger" style="width: 100%; margin-bottom: 4px;" value="${this._escHtml(song.singer || '')}">
+                <div style="font-size: 12px; color: var(--text-secondary); opacity: 0.75; margin-bottom: 12px; line-height: 1.6;">${I18n.t('music.singer_hint')}</div>
+                ${isInsert ? `
+                    <label style="display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px;">${I18n.t('music.field_scene')} <span style="font-weight: 400; opacity: 0.7;">${I18n.t('music.optional')}</span></label>
+                    <input type="text" id="musicSaveBcScene" style="width: 100%; margin-bottom: 12px;" value="${this._escHtml(song.scene || '')}" placeholder="${this._escHtml(I18n.t('music.scene_placeholder'))}">
+                ` : ''}
+                <div class="modal-actions">
+                    <button class="glass-btn" onclick="document.getElementById('musicSaveBcModal')?.remove()">${I18n.t('music.cancel')}</button>
+                    <button class="glass-btn primary" onclick="Music._confirmSaveToBroadcast('${song.id}')">${I18n.t('music.btn_save_to_broadcast')}</button>
+                </div>
+            </div>`;
+        host.appendChild(node);
+    },
+
+    _confirmSaveToBroadcast(songId) {
+        const singer = (document.getElementById('musicSaveBcSinger')?.value || '').trim();
+        const sceneEl = document.getElementById('musicSaveBcScene');
+        const scene = sceneEl ? sceneEl.value.trim() : null;
+        document.getElementById('musicSaveBcModal')?.remove();
+        this._doSaveToBroadcast(songId, singer, scene);
+    },
+
+    _doSaveToBroadcast(songId, singer, scene) {
+        const song = AppState.data.music.songs.find(s => s.id === songId);
+        if (!song || !song.lyrics) return;
+        if (song.savedToForumId && (AppState.data.broadcast?.officialInfo || []).some(e => e.id === song.savedToForumId)) return;
+        song.singer = singer || '';
+        if (scene !== null && scene !== undefined) song.scene = scene;
+        if (!AppState.data.broadcast) return;
+        if (!AppState.data.broadcast.officialInfo) AppState.data.broadcast.officialInfo = [];
+        const typeMeta = this.SONG_TYPES.find(t => t.value === song.songType) || {};
+        const typeLabel = (typeMeta.label || '').replace(/（.*）$/, '');
+        const lyricsText = song.lyrics.split('\n')
+            .filter(l => !/^\s*\[[^\]]*\]\s*$/.test(l))
+            .join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        const entry = {
+            id: Utils.generateId(),
+            category: 'announcement',
+            title: `${typeLabel ? typeLabel + '「' : '「'}${song.title || ''}」歌詞公開`,
+            content: [
+                typeLabel ? `楽曲種別：${typeLabel}` : '',
+                `曲名：${song.title || ''}`,
+                song.singer ? `歌唱：${song.singer}` : '',
+                song.songType === 'insert' && song.scene ? `使用場面：${song.scene}` : ''
+            ].filter(Boolean).join('\n') + `\n\n${lyricsText}`,
+            afterPlotId: song.plotId || null,
+            timestamp: Date.now(),
+            sourceNpcIds: [],
+            sourceNpcId: null,
+            pendingRelease: false
+        };
+        AppState.data.broadcast.officialInfo.push(entry);
+        song.savedToForumId = entry.id;
+        Utils.saveData();
+        if (typeof Forum !== 'undefined') Forum.renderOfficialInfoList?.();
+        Utils.showToast(I18n.t('music.toast_saved_to_broadcast'));
+        if (this.currentSongId === songId) this._renderSongDetail(songId);
     },
 
     // 首次确认歌词后启动 style+audio（无需 confirm 弹窗，按钮本身就是确认）

@@ -115,7 +115,7 @@ const PixivIllust = {
     // ===== v2.173.0: 预存外貌 tag（放送局立绘下方维护）——四个生图模块共用逻辑 =====
     // 有预存 tag 的角色，LLM 的 [CHAR] 段只写姿势/表情/情绪，外貌 tag 由代码层拼接（字节级固定，跨图一致 + 省 token）
 
-    // 取预存角色列表 [{name, tags}]；未配置 / Broadcast 未加载 → []（各消费点走老路，行为不变）
+    // 取预存角色列表 [{name, tags, outfit}]（tags＝外貌、outfit＝常服）；未配置 / Broadcast 未加载 → []（各消费点走老路，行为不变）
     getStoredCharTags() {
         if (typeof Broadcast === 'undefined' || !Broadcast.getCPAppearanceTags) return [];
         return Broadcast.getCPAppearanceTags();
@@ -134,29 +134,73 @@ ${names}
 Special rules for these characters ONLY (override the general rules above):
 - If ANY of them appears in the image, ALWAYS use the structured [SCENE]/[CHAR] format — even when there is only ONE character
 - Write their marker as [CHAR1|name], with the character's name EXACTLY as listed above (e.g. [CHAR1|${storedChars[0].name}])
-- In their [CHAR] section output ONLY: pose, expression, emotion, gaze direction, and scene-specific clothing (only when the scene clearly requires an outfit different from their usual one)
+- In their [CHAR] section output ONLY: pose, expression, emotion, gaze direction, and clothing
+- Clothing: if the story or scene makes clear what they are wearing, write it; otherwise write the literal word default_outfit (it is replaced with their usual outfit automatically)
 - Do NOT output their gender / hair / eyes / base appearance tags — those are prepended automatically
+- Do NOT write their character-name tag or any of their appearance in [SCENE] or in another character's section
 - Characters NOT in the list follow the general rules (full appearance tags)`;
     },
 
     // LLM 出力の [SCENE]/[CHAR1|名前] 解析 + 预存 tag 合并；旧格式 [CHAR1]（无名字）兼容。
-    // 名字 trim 后精确匹配（不做子串模糊匹配，防 ユウ↔ユウキ 误匹配，同 getCPRefImages 约定）
-    parseTagPromptOutput(raw, storedChars) {
+    // 名字匹配：trim 后精确 → 去空白/括号注记后相等（不做子串模糊匹配，防 ユウ↔ユウキ 误匹配，同 getCPRefImages 约定）。
+    // orderedNames（可选）：调用方已知「画里有谁」时按出场顺序传入。模型把名字写歪/漏写时，
+    // [CHAR] 段数与名单一致就按位置补上预存 tag；模型没用分段格式时，名单里的预存角色各自成一段。
+    // 不传 orderedNames 时行为与旧版一致。
+    _normCharName(name) {
+        return String(name || '').replace(/[（(［\[【][^）)］\]】]*[）)］\]】]/g, '').replace(/[\s\u3000・･]/g, '').toLowerCase();
+    },
+    findStoredChar(name, storedChars) {
+        const list = storedChars || [];
+        const t = String(name || '').trim();
+        if (!t) return null;
+        const exact = list.find(c => c.name === t);
+        if (exact) return exact;
+        const n = this._normCharName(t);
+        return n ? (list.find(c => this._normCharName(c.name) === n) || null) : null;
+    },
+    // v2.310: 预存分「外貌 tags」和「常服 outfit」两格。段里的字面量 default_outfit 换成常服（常服为空就删掉）；
+    // 段里没写 default_outfit 时不追加常服（模型写了剧情里的服装，或判断不需要）。没出现字面量时原样返回。
+    _applyDefaultOutfit(text, outfit) {
+        const s = String(text || '');
+        if (!/\bdefault_outfit\b/i.test(s)) return s;
+        return s.replace(/\bdefault_outfit\b/gi, String(outfit || '').trim())
+            .replace(/\s*,(?:\s*,)+\s*/g, ', ')
+            .replace(/^[\s,]+|[\s,]+$/g, '')
+            .replace(/ {2,}/g, ' ');
+    },
+    // 固定角色一段 = 外貌 + 该段内容（default_outfit → 常服）
+    _mergeStoredCaption(stored, content) {
+        return [stored.tags, this._applyDefaultOutfit(content, stored.outfit)].filter(Boolean).join(', ');
+    },
+    parseTagPromptOutput(raw, storedChars, orderedNames) {
         const result = (raw || '').trim();
+        const list = storedChars || [];
+        const expected = (orderedNames || []).map(n => this.findStoredChar(n, list));
+        // 单行写法 `[SCENE] ... [CHAR1|名前] ... [CHAR2|名前] ...` 也能切开（lookahead 不依赖换行）
         const sceneMatch = result.match(/\[SCENE\]\s*(.+?)(?=\[CHAR|\n*$)/s);
         const charMatches = [...result.matchAll(/\[CHAR\d*(?:\s*[|:：]\s*([^\]]*))?\]\s*(.+?)(?=\[CHAR|\n*$)/gs)];
         if (!sceneMatch || charMatches.length === 0) {
-            return { positive: result, charCaptions: [] };
+            // 模型没用分段格式：没机会写服装 → 外貌＋常服
+            const fixed = [...new Set(expected.filter(Boolean))];
+            return { positive: this._applyDefaultOutfit(result, ''), charCaptions: fixed.map(c => [c.tags, c.outfit].filter(Boolean).join(', ')) };
         }
-        const scene = sceneMatch[1].trim().replace(/\n/g, ', ');
-        const list = storedChars || [];
-        const chars = charMatches.map(m => {
-            const name = (m[1] || '').trim();
-            const content = (m[2] || '').trim().replace(/\n/g, ', ');
-            const stored = name ? list.find(c => c.name === name) : null;
-            return stored ? [stored.tags, content].filter(Boolean).join(', ') : content;
-        });
-        return { positive: scene, charCaptions: chars };
+        // 先頭の余計な「:」（[SCENE]: のように書かれた時）も落とす
+        const tidy = s => (s || '').trim().replace(/\n/g, ', ').replace(/^[\s,:：]+|[\s,]+$/g, '');
+        const scene = this._applyDefaultOutfit(tidy(sceneMatch[1]), '');
+        const chars = charMatches.map(m => ({
+            stored: this.findStoredChar(m[1], list),
+            content: tidy(m[2])
+        }));
+        if (expected.length === chars.length) {
+            const used = new Set(chars.map(c => c.stored).filter(Boolean));
+            chars.forEach((c, i) => {
+                if (!c.stored && expected[i] && !used.has(expected[i])) { c.stored = expected[i]; used.add(expected[i]); }
+            });
+        }
+        return {
+            positive: scene,
+            charCaptions: chars.map(c => c.stored ? this._mergeStoredCaption(c.stored, c.content) : this._applyDefaultOutfit(c.content, ''))
+        };
     },
 
     // 世界書からキャラ外見抽出（推特と同じロジック）
@@ -347,7 +391,7 @@ Generate image tags:`;
      * 分支必须与分板块绑定功能上线前（v2.236）逐字节一致，是本功能的回归基线。放在 PixivIllust 上，
      * 供 dispatchGenerate 和设置面板 UI（ImageAPISettings）共用。
      *
-     * @param {string} [moduleKey] - 'pixiv' | 'twitter' | 'melonbooks' | 'goods'（ワンドロ 复用 'twitter'，
+     * @param {string} [moduleKey] - 'pixiv' | 'twitter' | 'melonbooks' | 'goods' | 'lofter' | 'weibo'（后两个＝画手配图，见 cn-image.js；ワンドロ 复用 'twitter'，
      *   与其现状共用开关一致，不另立键）；未知/未传 → 视同未绑定，走 fallback
      * @returns {{config: Object, nai: Object, provider: string, fromPreset: boolean}}
      */
@@ -399,10 +443,13 @@ Generate image tags:`;
      * @param {boolean} [opts.strictProvider] - true 时对未匹配任何 case 的 provider 抛出 Error('Unsupported API provider')（仅 pixiv 手动模式原有行为）；默认/未传 = 静默返回 []（其余 5 处原有行为，不视为错误）
      * @param {string} [opts.moduleKey] - D4（2026-08-07 阶段3）：板块标识（'pixiv'/'twitter'/'melonbooks'/'goods'）。存在时用 resolveModuleConfig(moduleKey) 的结果覆盖 opts.config，并把解析出的 nai 透传给 novelai 分支；未传 = 阶段0 行为（直接用 opts.config，novelai 分支自读全局）
      * @param {string} [opts.styleOverride] - 画风覆盖：非空时整段替换默认正面提示词（config.defaultPositive 与 NAI 的 defaultPositive）
+     * @param {string} [opts.defaultNegativeOverride] - v2.311 推特漫画：给了字符串（可为空串）时整段替换「默认负面」（config.defaultNegative 与 NAI 的 defaultNegative）。未传＝行为不变
+     * @param {string} [opts.model] - v2.311：只作用于 NovelAI 分支，替换 nai.model（漫画固定 V5）。未传＝行为不变
+     * @param {string[]} [opts.charUcs] - v2.311：只作用于 NovelAI 分支，每个分角色的 uc（与 charCaptions 下标对应）。未传＝全空，行为不变
      * @returns {Promise<Blob[]>}
      */
     async dispatchGenerate(opts) {
-        let { positivePrompt, negativePrompt, size, count, config, charCaptions, refCharNames, refBlobs, strictProvider, moduleKey, styleOverride } = opts;
+        let { positivePrompt, negativePrompt, size, count, config, charCaptions, refCharNames, refBlobs, strictProvider, moduleKey, styleOverride, defaultNegativeOverride, model, charUcs } = opts;
 
         // D4 分板块绑定（2026-08-07 阶段3）：moduleKey 存在时用解析结果覆盖调用方传入的全局 config——
         // 调用方传的 opts.config 作废。未绑定/预设已删时 resolveModuleConfig 本就回落全局 imageApiConfig，
@@ -419,6 +466,15 @@ Generate image tags:`;
         if (typeof styleOverride === 'string' && styleOverride.trim()) {
             config = { ...config, defaultPositive: styleOverride.trim() };
             nai = { ...(nai || AppState.data.novelaiSettings || {}), defaultPositive: styleOverride.trim() };
+        }
+        // 默认负面覆盖（v2.311 推特漫画：剔除会压掉分格／网点的词后的那份）。未传 = 不动
+        if (typeof defaultNegativeOverride === 'string') {
+            config = { ...config, defaultNegative: defaultNegativeOverride };
+            nai = { ...(nai || AppState.data.novelaiSettings || {}), defaultNegative: defaultNegativeOverride };
+        }
+        // 指定 NovelAI 模型（v2.311 推特漫画固定 V5）。未传 = 不动
+        if (typeof model === 'string' && model.trim()) {
+            nai = { ...(nai || AppState.data.novelaiSettings || {}), model: model.trim() };
         }
 
         // D2 常驻附加提示词（2026-08-07）：非 NovelAI provider 才注入——NAI 走自己的 novelaiSettings.defaultPositive/
@@ -447,7 +503,7 @@ Generate image tags:`;
                 blobs = await this.generateWithStabilityAI(positivePrompt, negativePrompt, size, count, config, charCaptions);
                 break;
             case 'novelai':
-                blobs = await this.generateWithNovelAI(positivePrompt, negativePrompt, size, count, config, charCaptions, nai);
+                blobs = await this.generateWithNovelAI(positivePrompt, negativePrompt, size, count, config, charCaptions, nai, charUcs);
                 break;
             case 'midjourney':
             case 'custom':
@@ -673,7 +729,8 @@ Generate image tags:`;
     //   openai：dall-e-2 固定方图；dall-e-3 按比例就近三档（方/横/竖）
     //   gpt-image / openai-compat：复用 _snapSizeGptImage 现有三档，行为不变
     //   stabilityai：SDXL 九档枚举就近
-    //   novelai：NAI 设置面板八档枚举就近（与 index.html #naiResolution 的 <option> 完全对应）
+    //   novelai：NAI 设置面板八档枚举就近（与 index.html #naiResolution 的 <option> 对应）＋ 640x1536（v2.311 推特四格条专用，
+    //            不进设置面板；放在最后，宽高比不比前八档更近时结果不变）
     //   openrouter（自有 aspect_ratio 映射）/ midjourney / custom（协议未知）：原样返回，不 snap
     _snapSizeForProvider(size, provider, model) {
         if (provider === 'openai') {
@@ -695,7 +752,7 @@ Generate image tags:`;
         }
         if (provider === 'novelai') {
             return this._snapByRatio(size, [
-                '832x1216', '1216x832', '1024x1024', '512x768', '768x512', '640x640', '1088x1920', '1920x1088'
+                '832x1216', '1216x832', '1024x1024', '512x768', '768x512', '640x640', '1088x1920', '1920x1088', '640x1536'
             ].map(k => { const [w, h] = k.split('x').map(Number); return { key: k, ratio: w / h }; }));
         }
         // openrouter / midjourney / custom：原样返回不 snap
@@ -1072,7 +1129,8 @@ Generate image tags:`;
     // ===== NovelAI V4.5 =====
     // naiOverride（D4 2026-08-07 阶段3）：dispatchGenerate 解析出的板块绑定 NAI 快照；未传时退回自读全局
     // novelaiSettings，与传参化改造前逐字节一致——直接调用本函数（不经 dispatch）的旧路径不受影响。
-    async generateWithNovelAI(positivePrompt, negativePrompt, imageSize, imageCount, config, charCaptions, naiOverride) {
+    // charUcs（v2.311）：每个分角色的 uc，与 charCaptions 过滤空段后的下标对应；未传 = 全空串，与以前逐字节一致。
+    async generateWithNovelAI(positivePrompt, negativePrompt, imageSize, imageCount, config, charCaptions, naiOverride, charUcs) {
         const nai = naiOverride || AppState.data.novelaiSettings || {};
         const apiKey = config.key;
 
@@ -1093,12 +1151,17 @@ Generate image tags:`;
         const defaultPositive = nai.defaultPositive || '';
         const defaultNegative = nai.defaultNegative || '';
 
-        // charCaptions がある場合、各キャラの外見を改行区切りで base_caption に統合
-        let charSection = '';
-        if (charCaptions && charCaptions.length > 0) {
-            charSection = charCaptions.map(c => `[${c}]`).join('\n');
-        }
-        const finalPositive = [positivePrompt, charSection, defaultPositive].filter(Boolean).join(', ');
+        // charCaptions は NovelAI V4 以降の分角色チャンネル（char_captions / characterPrompts）にそのまま渡す。
+        // 以前は [ ] で囲んで base_caption に合流させていたが、[ ] は NAI では「弱める」記法で、
+        // 人物ごとの区切りにもならず、二人の特徴が混ざる原因だった（2026-12 実測で原生チャンネルが通ることを確認）。
+        // 上限 6 人。超えた分だけ base_caption に平文で足す。
+        const naiCharsIdx = (charCaptions || []).map((c, i) => ({ c: String(c || '').trim(), uc: String((charUcs || [])[i] || '').trim() })).filter(x => x.c);
+        const naiChars = naiCharsIdx.map(x => x.c);
+        const nativeChars = naiChars.slice(0, 6);
+        const nativeUcs = naiCharsIdx.slice(0, 6).map(x => x.uc);
+        const overflowChars = naiChars.slice(6).join(', ');
+        const charCenter = { x: 0.5, y: 0.5 };
+        const finalPositive = [positivePrompt, overflowChars, defaultPositive].filter(Boolean).join(', ');
         const finalNegative = [negativePrompt, defaultNegative].filter(Boolean).join(', ');
 
         const requestBody = {
@@ -1129,17 +1192,17 @@ Generate image tags:`;
                 legacy_uc: false,
                 normalize_reference_strength_multiple: true,
                 inpaintImg2ImgStrength: 1,
-                characterPrompts: [],
+                characterPrompts: nativeChars.map((c, i) => ({ prompt: c, uc: nativeUcs[i], center: charCenter, enabled: true })),
                 v4_prompt: {
                     caption: {
                         base_caption: finalPositive,
-                        char_captions: []
+                        char_captions: nativeChars.map(c => ({ char_caption: c, centers: [charCenter] }))
                     },
                     use_coords: false,
                     use_order: true
                 },
                 v4_negative_prompt: {
-                    caption: { base_caption: finalNegative, char_captions: [] },
+                    caption: { base_caption: finalNegative, char_captions: nativeChars.map((c, i) => ({ char_caption: nativeUcs[i], centers: [charCenter] })) },
                     legacy_uc: false
                 },
                 negative_prompt: finalNegative,

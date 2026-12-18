@@ -1055,6 +1055,95 @@ const Utils = {
         }
     },
 
+    // ═══════════════════════════════════════════════════════
+    // TXT 导出：原文 / 译文 / 原文＋译文（Pixiv 小说・论坛帖子・杂志共用）
+    // 正文里的译文是 <details …><summary>…</summary>译文</details> 折叠块，紧跟在它翻译的那几段后面
+    // ═══════════════════════════════════════════════════════
+    hasInlineTranslation(raw) {
+        return /<details[^>]*>[\s\S]*?<\/summary>[\s\S]*?\S[\s\S]*?<\/details>/i.test(raw || '');
+    },
+
+    // 带译文块的正文 → [{ orig, tl }]：每个译文块挂在它前面那段原文上；没有译文的段 tl 为空串
+    splitInlineTranslation(raw) {
+        const clean = t => String(t || '')
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/p>\s*<p[^>]*>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/\\n/g, '\n')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        const segs = [];
+        const re = /<details[^>]*>([\s\S]*?)<\/details>/gi;
+        let last = 0, m;
+        const text = String(raw || '');
+        while ((m = re.exec(text))) {
+            const orig = clean(text.slice(last, m.index));
+            const inner = m[1];
+            const sEnd = inner.search(/<\/summary>/i);
+            const tl = clean(sEnd >= 0 ? inner.slice(sEnd + 10) : '');
+            if (orig || tl) segs.push({ orig, tl });
+            last = re.lastIndex;
+        }
+        const tail = clean(text.slice(last));
+        if (tail) segs.push({ orig: tail, tl: '' });
+        return segs;
+    },
+
+    // mode: 'orig' | 'tl' | 'both'。只要译文时，没有译文的段落保留原文，不让内容缺一块
+    // sep：段与段之间的分隔。Pixiv 每 3-5 段一块译文 → 空行；论坛逐句一块译文 → 单换行
+    composeInlineTranslation(raw, mode, sep = '\n\n') {
+        const segs = Utils.splitInlineTranslation(raw);
+        const parts = [];
+        segs.forEach(({ orig, tl }) => {
+            if (mode === 'tl') { const x = tl || orig; if (x) parts.push(x); }
+            else if (mode === 'both') { if (orig) parts.push(orig); if (tl) parts.push(tl); }
+            else if (orig) parts.push(orig);
+        });
+        return parts.join(sep);
+    },
+
+    // 选择导出版本。返回 Promise<'orig'|'tl'|'both'|null>（null＝取消）
+    chooseTxtVersion() {
+        return new Promise(resolve => {
+            const esc = Utils.escapeHtml;
+            const modal = document.createElement('div');
+            modal.className = 'modal-overlay active';
+            modal.style.cssText = 'position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.35)';
+            const btn = (mode, label, sub, primary) => `
+                <button data-mode="${mode}" style="padding:12px 14px;border:${primary ? 'none' : '1px solid var(--border-medium)'};border-radius:10px;background:${primary ? 'var(--accent-color)' : 'var(--bg-base)'};color:${primary ? '#fff' : 'var(--text-primary)'};font-size:14px;cursor:pointer;text-align:left">
+                    <div style="font-weight:600;margin-bottom:3px">${esc(label)}</div>
+                    <div style="font-size:12px;${primary ? 'opacity:0.85' : 'color:var(--text-secondary)'}">${esc(sub)}</div>
+                </button>`;
+            modal.innerHTML = `
+                <div class="modal-window" style="gap:10px;padding:20px;max-width:280px;width:85vw;display:flex;flex-direction:column">
+                    <h3 style="margin:0 0 4px;font-size:16px;font-weight:600">${esc(I18n.t('txt.version_title', '导出哪个版本'))}</h3>
+                    ${btn('orig', I18n.t('txt.version_orig', '原文'), I18n.t('txt.version_orig_sub', '只要原文'), false)}
+                    ${btn('tl', I18n.t('txt.version_tl', '译文'), I18n.t('txt.version_tl_sub', '只要译文'), false)}
+                    ${btn('both', I18n.t('txt.version_both', '原文＋译文'), I18n.t('txt.version_both_sub', '每段原文后面跟着它的译文'), true)}
+                    <button data-mode="cancel" style="margin-top:4px;padding:8px;border:1px solid var(--border-light);border-radius:8px;background:none;color:var(--text-secondary);font-size:13px;cursor:pointer">${esc(I18n.t('btn.cancel', '取消'))}</button>
+                </div>`;
+            const done = mode => { modal.remove(); resolve(mode === 'cancel' ? null : mode); };
+            modal.onclick = e => { if (e.target === modal) done('cancel'); };
+            modal.querySelectorAll('button[data-mode]').forEach(b => b.addEventListener('click', () => done(b.dataset.mode)));
+            document.body.appendChild(modal);
+        });
+    },
+
+    // 文本下载为 .txt（URL 留一分钟再回收，click 后立刻回收在部分浏览器里会下载失败）
+    downloadText(text, filename) {
+        const safe = String(filename || 'export.txt').replace(/[\\/:*?"<>|]/g, '_');
+        const url = Utils.trackBlobUrl(URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' })), 'txt-export');
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safe;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => Utils.revokeBlobScope('txt-export'), 60000);
+    },
+
     // Toast 轻量提示
     showToast(message, duration = 3000) {
         let container = document.getElementById('toastContainer');

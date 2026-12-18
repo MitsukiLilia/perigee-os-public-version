@@ -1579,6 +1579,10 @@ const ImageAPISettings = {
             if (mbEl) mbEl.checked = imgModules.melonbooks !== false;
             const gdEl = document.getElementById('imageGenGoods');
             if (gdEl) gdEl.checked = imgModules.goods === true;  // 官方周边默认关
+            const lofEl = document.getElementById('imageGenLofter');
+            if (lofEl) lofEl.checked = imgModules.lofter === true;  // 画手配图默认关
+            const wbEl = document.getElementById('imageGenWeibo');
+            if (wbEl) wbEl.checked = imgModules.weibo === true;
         }
 
         // D4（2026-08-07 阶段3）：回填四个板块预设绑定下拉（loadPresets() 已在上面跑过、选项已就绪）
@@ -1593,7 +1597,9 @@ const ImageAPISettings = {
         pixiv: 'imageModulePreset_pixiv',
         twitter: 'imageModulePreset_twitter',
         melonbooks: 'imageModulePreset_melonbooks',
-        goods: 'imageModulePreset_goods'
+        goods: 'imageModulePreset_goods',
+        lofter: 'imageModulePreset_lofter',
+        weibo: 'imageModulePreset_weibo'
     },
 
     // 用 AppState.data.imageModulePresets 回填四个下拉的选中值；绑定的 id 已失效（预设被删/数据损坏）
@@ -1695,7 +1701,9 @@ const ImageAPISettings = {
         AppState.data.imageGenModules = {
             twitter: document.getElementById('imageGenTwitter')?.checked ?? true,
             melonbooks: document.getElementById('imageGenMelonbooks')?.checked ?? true,
-            goods: document.getElementById('imageGenGoods')?.checked ?? false  // 官方周边默认关
+            goods: document.getElementById('imageGenGoods')?.checked ?? false,  // 官方周边默认关
+            lofter: document.getElementById('imageGenLofter')?.checked ?? false,  // 画手配图默认关
+            weibo: document.getElementById('imageGenWeibo')?.checked ?? false
         };
 
         // D4 分板块指定 API 预设（2026-08-07 阶段3）：值=预设 id，''=跟随全局。ワンドロ不设独立键、跟随 twitter
@@ -1704,7 +1712,9 @@ const ImageAPISettings = {
             pixiv: document.getElementById('imageModulePreset_pixiv')?.value || '',
             twitter: document.getElementById('imageModulePreset_twitter')?.value || '',
             melonbooks: document.getElementById('imageModulePreset_melonbooks')?.value || '',
-            goods: document.getElementById('imageModulePreset_goods')?.value || ''
+            goods: document.getElementById('imageModulePreset_goods')?.value || '',
+            lofter: document.getElementById('imageModulePreset_lofter')?.value || '',
+            weibo: document.getElementById('imageModulePreset_weibo')?.value || ''
         };
 
         // Save NovelAI-specific settings

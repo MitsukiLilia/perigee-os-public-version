@@ -12,6 +12,7 @@ const APP_REGISTRY = {
     twitter:          { label: 'X',         i18n: 'app.twitter',     iconClass: 'icon-twitter',     svg: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>' },
     weibo:            { label: '微博',      i18n: 'app.weibo',       iconClass: 'icon-weibo',       svg: '<svg viewBox="0 0 32 32" fill="none"><ellipse cx="16" cy="16" rx="13.5" ry="9.5" fill="currentColor"/><circle cx="20" cy="14" r="3.5" fill="#fff"/><circle cx="20.8" cy="13.4" r="1.2" fill="currentColor"/></svg>' },
     lofter:           { label: 'Lofter',    i18n: 'app.lofter',      iconClass: 'icon-lofter',      svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h12l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M16 4v4h4"/><path d="M14 14a2.5 2.5 0 0 0-4 0c0 2 2 3.5 2 3.5s2-1.5 2-3.5z" fill="currentColor" stroke="none"/></svg>' },
+    encyclopedia:     { label: '百科事典',  i18n: 'app.encyclopedia', iconClass: 'icon-encyclopedia', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2z"/><path d="M5 19a2 2 0 0 1 2-2h12"/><circle cx="12" cy="9" r="2.5"/><line x1="13.8" y1="10.8" x2="15.5" y2="12.5"/></svg>' },
     magazine:         { label: '雑誌',      i18n: 'app.magazine',    iconClass: 'icon-magazine',    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>' },
     melonbooks:       { label: 'メロン',    i18n: 'app.melonbooks',  iconClass: 'icon-melonbooks',  svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>' },
     mercari:          { label: 'メルカリ',  i18n: '',                iconClass: 'icon-mercari',     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 15v-5a2 2 0 0 1 4 0v5"/><path d="M12 15v-5a2 2 0 0 1 4 0v5"/></svg>' },
@@ -31,7 +32,7 @@ const DOCK_MAX = 4;   // iPhone 风格 Dock 上限；下限「最少 1 个」在
 // 默认网格不含 DEFAULT_DOCK 里的三个（它们去了底栏）。
 // 第1页顶部时钟，第2页顶部日历，两页更均衡；具体每行几个由 DEFAULT_COLS_NEW（新档）/ desktopLayout.cols（存量档）决定。
 const DEFAULT_PAGE0 = ['chat','forum','pixiv-novel','twitter','magazine','melonbooks','niconico','mercari','lyric-lab'];
-const DEFAULT_PAGE1 = ['weibo','lofter','writer','payment-tracker','fortune','tarot','travel-account','language'];
+const DEFAULT_PAGE1 = ['weibo','lofter','encyclopedia','writer','payment-tracker','fortune','tarot','travel-account','language'];
 // v2.223 桌面全网格化：新档默认 4 列（当代手机密度）；存量档在 _ensureLayout 里钉 3 列，桌面不挪一个像素
 const DEFAULT_COLS_NEW = 4;
 
@@ -674,6 +675,43 @@ const DesktopRenderer = {
         Utils.saveData();
     },
 
+    // v2.308.0: 百科事典图标迁移（同 lofter 模式 / 老用户 layout 已存在但缺 encyclopedia）
+    _ensureEncyclopediaIcon() {
+        const layout = AppState.data.desktopLayout;
+        if (!layout || !Array.isArray(layout.pages)) return;
+        // 在 Dock 里就算已存在，不补回网格（否则会和 dock 各一个、每次加载脏写）— 同 _ensureBroadcastIcon
+        if (Array.isArray(layout.dock) && layout.dock.includes('encyclopedia')) return;
+        const exists = layout.pages.some(p =>
+            (p.items || []).some(it => it.type === 'icon' && it.appId === 'encyclopedia')
+        );
+        if (exists) return;
+
+        const mkId = () => 'di_ency_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        // 先放第二页（作者定），第二页满了再从第一页起找空位
+        const order = layout.pages.map((_, i) => i);
+        if (order.length > 1) { order.splice(1, 1); order.unshift(1); }
+        for (const pi of order) {
+            const cell = this._findEmptyCell(layout.pages[pi], 1);
+            if (cell) {
+                layout.pages[pi].items.push({
+                    id: mkId(), type: 'icon', appId: 'encyclopedia',
+                    col: cell.col, row: cell.row, colSpan: 1, rowSpan: 1
+                });
+                Utils.saveData();
+                return;
+            }
+        }
+        const page0 = layout.pages[0];
+        const maxRow = page0.items.length > 0
+            ? Math.max(...page0.items.map(i => i.row + (i.rowSpan || 1) - 1))
+            : -1;
+        page0.items.push({
+            id: mkId(), type: 'icon', appId: 'encyclopedia',
+            col: 0, row: maxRow + 1, colSpan: 1, rowSpan: 1
+        });
+        Utils.saveData();
+    },
+
     // v2.172.0 月读下架迁移：老存档桌面上的月读图标（网格 + dock）摘掉。
     // 只删图标、不动 yueduData（存档数据永远保留）。幂等：没有就什么都不做。
     _removeYueduIcon() {
@@ -702,6 +740,7 @@ const DesktopRenderer = {
             this._ensureMercariIcon();
             this._ensureWeiboIcon();
             this._ensureLofterIcon();
+            this._ensureEncyclopediaIcon();
             this._removeYueduIcon();
             return;
         }

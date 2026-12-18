@@ -23,6 +23,7 @@ const SakuraIcons = {
     'niconico':        'niconico.webp',
     'weibo':           'weibo.webp',
     'lofter':          'lofter.webp',
+    'encyclopedia':    'encyclopedia.webp',
     'writer':          'writer.webp',
     'lyric-lab':       'lyric-lab.webp',
     'mercari':         'mercari.webp',

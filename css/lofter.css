@@ -2925,3 +2925,38 @@
     color: #9a9a9f;
 }
 [data-theme="night-sky"] .lof-sub-empty { color: #6a6a72; }
+
+/* ===== 画手配图图框（cn-image.js）：底色由 --cn-bg 传入，和原来的色块一致 ===== */
+.lof-cn-frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    overflow: hidden;
+    background: var(--cn-bg, #f0f0f3);
+    color: #4a4a52;
+}
+.lof-cn-card,
+.lof-cn-detail { width: 100%; aspect-ratio: 3 / 4; }
+.lof-cn-detail { margin-bottom: 18px; }
+.lof-cn-thumb { position: absolute; inset: 0; background: transparent; }
+.lof-cn-frame .cn-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center 20%;
+}
+.lof-cn-frame .cn-img:not([src]) { visibility: hidden; }
+.lof-cn-frame .cn-img-note { padding: 0 12px; text-wrap: balance; font-size: 14px; line-height: 1.5; text-align: center; }
+.lof-cn-frame.is-failed,
+.lof-cn-frame.is-pruned { cursor: pointer; }
+/* 详情页完整显示：各家接口的竖图比例略有出入，留边处不露底色 */
+.lof-cn-detail.is-ready { background: transparent; cursor: zoom-in; }
+.lof-cn-detail .cn-img { object-fit: contain; object-position: center; }
+[data-theme="night-sky"] .lof-cn-frame { background: #2a2a30; color: #d0d0d6; }
+[data-theme="night-sky"] .lof-cn-thumb,
+[data-theme="night-sky"] .lof-cn-detail.is-ready { background: transparent; }

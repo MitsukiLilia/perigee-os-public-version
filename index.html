@@ -60,6 +60,7 @@
     <link rel="stylesheet" href="css/mercari.css">
     <link rel="stylesheet" href="css/weibo.css">
     <link rel="stylesheet" href="css/lofter.css">
+    <link rel="stylesheet" href="css/encyclopedia.css">
     <link rel="stylesheet" href="css/niconico.css">
     <link rel="stylesheet" href="css/melon.css">
     <link rel="stylesheet" href="css/tarot.css">
@@ -68,6 +69,7 @@
     <link rel="stylesheet" href="css/forum.css">
     <link rel="stylesheet" href="css/pixiv.css">
     <link rel="stylesheet" href="css/twitter.css">
+    <link rel="stylesheet" href="css/twitter-manga.css">
     <link rel="stylesheet" href="css/wandoro.css">
     <link rel="stylesheet" href="css/line.css">
     <link rel="stylesheet" href="css/minus-one.css">
@@ -844,6 +846,7 @@
                                     <input id="broadcastCpRefAInput" type="file" accept="image/*" style="display:none;">
                                 </label>
                                 <textarea id="broadcastCpTagsA" rows="3" placeholder="外貌 tag，如：1boy, black hair, red eyes…" data-i18n-placeholder="broadcast.cp_tags_placeholder" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--border-medium);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary);font-size:12px;line-height:1.5;resize:vertical;box-sizing:border-box;font-family:inherit;outline:none;"></textarea>
+                                <textarea id="broadcastCpOutfitA" rows="2" placeholder="常服 tag：剧情没说穿什么时才用，如：school uniform, red ribbon…" data-i18n-placeholder="broadcast.cp_outfit_placeholder" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--border-medium);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary);font-size:12px;line-height:1.5;resize:vertical;box-sizing:border-box;font-family:inherit;outline:none;"></textarea>
                                 <button id="broadcastCpTagsAGen" type="button" style="display:flex;align-items:center;justify-content:center;gap:5px;width:100%;margin-top:6px;font-size:12px;padding:6px 0;border:1px solid var(--border-medium);border-radius:6px;cursor:pointer;color:var(--text-secondary);background:transparent;">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
                                     <span data-i18n="broadcast.cp_tags_gen">AI 生成外貌 tag</span>
@@ -867,6 +870,7 @@
                                     <input id="broadcastCpRefBInput" type="file" accept="image/*" style="display:none;">
                                 </label>
                                 <textarea id="broadcastCpTagsB" rows="3" placeholder="外貌 tag，如：1boy, black hair, red eyes…" data-i18n-placeholder="broadcast.cp_tags_placeholder" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--border-medium);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary);font-size:12px;line-height:1.5;resize:vertical;box-sizing:border-box;font-family:inherit;outline:none;"></textarea>
+                                <textarea id="broadcastCpOutfitB" rows="2" placeholder="常服 tag：剧情没说穿什么时才用，如：school uniform, red ribbon…" data-i18n-placeholder="broadcast.cp_outfit_placeholder" style="width:100%;margin-top:8px;padding:8px;border:1px solid var(--border-medium);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary);font-size:12px;line-height:1.5;resize:vertical;box-sizing:border-box;font-family:inherit;outline:none;"></textarea>
                                 <button id="broadcastCpTagsBGen" type="button" style="display:flex;align-items:center;justify-content:center;gap:5px;width:100%;margin-top:6px;font-size:12px;padding:6px 0;border:1px solid var(--border-medium);border-radius:6px;cursor:pointer;color:var(--text-secondary);background:transparent;">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="width:13px;height:13px;"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
                                     <span data-i18n="broadcast.cp_tags_gen">AI 生成外貌 tag</span>
@@ -2295,6 +2299,25 @@
                         </select>
                     </div>
                     <p style="font-size:10px; color:#999; margin:0;" data-i18n="api.imggen_goods_note">* 周边商品图建议用 gpt-image / OpenRouter / OpenAI 兼容，才能用 CP 立绘保人物一致</p>
+
+                    <div style="margin:12px 0 8px;">
+                        <label style="display:flex;align-items:center;gap:8px;">
+                            <input type="checkbox" id="imageGenLofter"> <span data-i18n="api.imggen_lofter">Lofter（画手配图）</span>
+                        </label>
+                        <select id="imageModulePreset_lofter" class="ui-select" style="margin-top:4px;">
+                            <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
+                        </select>
+                    </div>
+
+                    <div style="margin-bottom:4px;">
+                        <label style="display:flex;align-items:center;gap:8px;">
+                            <input type="checkbox" id="imageGenWeibo"> <span data-i18n="api.imggen_weibo">微博（画手配图）</span>
+                        </label>
+                        <select id="imageModulePreset_weibo" class="ui-select" style="margin-top:4px;">
+                            <option value="" data-i18n="api.module_preset_follow_global">跟随全局</option>
+                        </select>
+                    </div>
+                    <p style="font-size:10px; color:#999; margin:0;" data-i18n="api.imggen_cn_note">* 打开后，新刷出的画手帖会自动配图，以前的帖不变。需要先填好上面的生图接口</p>
                 </div>
 
                 <!-- NovelAI 专属设置 -->
@@ -4348,6 +4371,17 @@
         </div>
     </div>
 
+    <!-- 百科事典（粉丝百科·v2.308.0）：骨架从长剧情总结现算，正文点了才写；内容只给用户看 -->
+    <div id="encyclopedia" class="screen app-screen">
+        <div class="ency-top">
+            <button class="ency-back" onclick="Encyclopedia.back()" aria-label="back">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 5L8 12l7 7"/></svg>
+            </button>
+            <div class="ency-top-title" id="encyHeaderTitle" data-i18n="app.encyclopedia">百科事典</div>
+        </div>
+        <div class="ency-body" id="encyBody"></div>
+    </div>
+
     <!-- ニコニコ動画 メイン -->
     <div id="niconico" class="screen app-screen">
         <div class="app-header glass">
@@ -4466,6 +4500,14 @@
                 <select id="musicPlotId" style="width: 100%; padding: 10px; border: 1px solid var(--border-light); border-radius: 8px; background: var(--bg-card); color: var(--text-primary); font-family: inherit; font-size: 14px;">
                     <option value="" data-i18n="music.plot_none">— 未指定 —</option>
                 </select>
+            </div>
+
+            <div id="musicSceneRow" style="margin-bottom: 12px; display: none;">
+                <label style="display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px;">
+                    <span data-i18n="music.field_scene">使用場面</span>
+                    <span style="font-weight: 400; opacity: 0.7;" data-i18n="music.optional">（任意）</span>
+                </label>
+                <input type="text" id="musicScene" placeholder="例：第7話、駅のホームで別れる場面" data-i18n-placeholder="music.scene_placeholder" style="width: 100%;">
             </div>
 
             <div style="margin-bottom: 16px;">
@@ -5165,9 +5207,12 @@
     <script src="js/twitter-social.js"></script>
     <script src="js/twitter-spaces.js"></script>
     <script src="js/twitter-profile.js"></script>
+    <script src="js/twitter-manga.js"></script>
+    <script src="js/cn-image.js"></script>
     <script src="js/wandoro.js"></script>
     <script src="js/weibo.js"></script>
     <script src="js/lofter.js"></script>
+    <script src="js/encyclopedia.js"></script>
     <script src="js/tts-engine.js"></script>
     <script src="js/magazine.js"></script>
     <script src="js/melonbooks.js"></script>

@@ -11,6 +11,8 @@ const DataExport = {
         { key: 'weibo', label: '微博', i18nKey: 'data_export.weibo', fields: ['weiboData'] },
         { key: 'lofter', label: 'Lofter', i18nKey: 'data_export.lofter', fields: ['lofterData'] },
         { key: 'pixiv', label: 'Pixiv', i18nKey: 'data_export.pixiv', fields: ['pixivData'] },
+        // 百科事典：只给用户看的正文 + 手动分类（骨架从放送局总结现算、不在这里）
+        { key: 'encyclopedia', label: '百科事典', i18nKey: 'data_export.encyclopedia', fields: ['encyclopedia'] },
         { key: 'magazine', label: '杂志', i18nKey: 'data_export.magazine', fields: ['magazineData'] },
         { key: 'melonbooks', label: 'メロンブックス', i18nKey: 'data_export.melonbooks', fields: ['melonbooksData'] },
         { key: 'niconico', label: 'ニコニコ動画', i18nKey: 'data_export.niconico', fields: ['niconicoData'] },

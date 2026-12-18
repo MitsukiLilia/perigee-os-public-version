@@ -49,14 +49,15 @@ const Broadcast = {
         return blobs.filter(Boolean);
     },
 
-    // v2.173.0: 预存外貌 tag 访问器（NovelAI 系生图读取）。只返回「角色名与 tag 都非空」的条目；
+    // v2.173.0: 预存外貌 tag 访问器（NovelAI 系生图读取）。只返回「角色名非空、外貌或常服至少一格非空」的条目；
     // 生图模块经 PixivIllust.getStoredCharTags() 间接调用，未配置时返回 [] → 各模块走世界书检索老路
+    // v2.310: 拆成 tags＝外貌 / outfit＝常服（cpCharAOutfit / cpCharBOutfit）。旧存档没有常服字段 → ''，不迁移
     getCPAppearanceTags() {
         const s = (AppState.data.broadcast && AppState.data.broadcast.cpSettings) || {};
         return [
-            { name: (s.cpCharA || '').trim(), tags: (s.cpCharATags || '').trim() },
-            { name: (s.cpCharB || '').trim(), tags: (s.cpCharBTags || '').trim() }
-        ].filter(c => c.name && c.tags);
+            { name: (s.cpCharA || '').trim(), tags: (s.cpCharATags || '').trim(), outfit: (s.cpCharAOutfit || '').trim() },
+            { name: (s.cpCharB || '').trim(), tags: (s.cpCharBTags || '').trim(), outfit: (s.cpCharBOutfit || '').trim() }
+        ].filter(c => c.name && (c.tags || c.outfit));
     },
 
     // ===== 动态角色立绘注册表（2026-07-06 计划：PV 参考图两来源）=====
@@ -474,23 +475,32 @@ const Broadcast = {
         this._setupCpTagsField('b', 'cpCharBTags', 'cpCharBRefId');
     },
 
+    // v2.310: 外貌格（tagsKey）下方多一格「常服」（cpCharAOutfit / cpCharBOutfit），保存逻辑同外貌格
     _setupCpTagsField(slot, tagsKey, refIdKey) {
         const cap = slot.toUpperCase();
         const area = document.getElementById(`broadcastCpTags${cap}`);
+        const outfitArea = document.getElementById(`broadcastCpOutfit${cap}`);
+        const outfitKey = `cpChar${cap}Outfit`;
         const genBtn = document.getElementById(`broadcastCpTags${cap}Gen`);
         if (!area) return;
         const s = AppState.data.broadcast.cpSettings || {};
-        area.value = s[tagsKey] || '';
-        area.oninput = () => {
-            if (!AppState.data.broadcast.cpSettings) AppState.data.broadcast.cpSettings = {};
-            AppState.data.broadcast.cpSettings[tagsKey] = area.value.trim();
-            Utils.saveData();
+        const bind = (el, key) => {
+            el.value = s[key] || '';
+            el.oninput = () => {
+                if (!AppState.data.broadcast.cpSettings) AppState.data.broadcast.cpSettings = {};
+                AppState.data.broadcast.cpSettings[key] = el.value.trim();
+                Utils.saveData();
+            };
         };
-        if (genBtn) genBtn.onclick = () => this._generateCpTags(slot, tagsKey, refIdKey, area, genBtn);
+        bind(area, tagsKey);
+        if (outfitArea) bind(outfitArea, outfitKey);
+        if (genBtn) genBtn.onclick = () => this._generateCpTags(slot, tagsKey, refIdKey, area, genBtn, outfitArea, outfitKey);
     },
 
     // tag 生成公共体（CP 槽与动态角色卡共用）：blob+名字 → 多模态识别 danbooru tag → area 回显 + saveFn 落库
-    async _generateTagsForBlob(blob, charName, area, btn, saveFn) {
+    // outfit（可选，CP 槽用）= { area, saveFn }：给了就让模型分两行输出外貌和服装，分别填进两格；
+    // 不给（动态角色卡）时提示词和输出与以前一样，只有一格。
+    async _generateTagsForBlob(blob, charName, area, btn, saveFn, outfit) {
         const label = btn ? btn.querySelector('span') : null;
         const origText = label ? label.textContent : '';
         if (btn) btn.disabled = true;
@@ -507,11 +517,33 @@ Rules:
 - Then describe: hair (color, length, style), eyes (color), notable physical features, and the outfit shown in this image
 - Appearance ONLY — no pose, no expression, no background, no composition, no quality tags
 - Keep it under 40 words`;
+            const splitPrompt = `You are a prompt engineer for anime image generation (NovelAI V4.5).
+Look at the character in the provided image and output their appearance as English Danbooru-style tags, split into two lines.
+
+Output exactly two lines and nothing else:
+APPEARANCE: comma-separated tags
+OUTFIT: comma-separated tags
+
+Rules:
+- APPEARANCE: the FIRST tag must be the gender tag (1girl or 1boy). If you recognize this character from a well-known anime/manga/game, include their name tag right after the gender tag: character_name (series_name). Then hair (color, length, style), eyes (color), notable physical features. No clothing here
+- OUTFIT: the clothing and accessories shown in this image only
+- No pose, no expression, no background, no composition, no quality tags
+- Keep each line under 30 words`;
             const userMsg = `${charName ? `Character name: ${charName}\n` : ''}Generate appearance tags for this character:`;
             const raw = await Utils.callChatAPI(
                 [{ role: 'user', content: userMsg, image: img }],
-                systemPrompt
+                outfit ? splitPrompt : systemPrompt
             );
+            if (outfit) {
+                const r = this._splitAppearanceOutfit(raw);
+                if (!r.tags && !r.outfit) throw new Error('empty result');
+                area.value = r.tags;
+                saveFn(r.tags);
+                outfit.area.value = r.outfit;
+                outfit.saveFn(r.outfit);
+                Utils.showToast(I18n.t('bc.cp_tags_done', '外貌 tag 已生成，可手动微调'));
+                return;
+            }
             const tags = (raw || '').trim().replace(/\n+/g, ', ');
             if (!tags) throw new Error('empty result');
             area.value = tags;
@@ -526,7 +558,16 @@ Rules:
         }
     },
 
-    async _generateCpTags(slot, tagsKey, refIdKey, area, btn) {
+    // 「APPEARANCE: … / OUTFIT: …」两行 → {tags, outfit}。模型没按格式写时整段当外貌、常服留空
+    _splitAppearanceOutfit(raw) {
+        const text = String(raw || '').trim();
+        const line = key => ((text.match(new RegExp('^\\s*' + key + '\\s*[:：][ \\t]*(.*)$', 'mi')) || [])[1] || '').trim();
+        const tags = line('APPEARANCE'), outfit = line('OUTFIT');
+        if (!tags && !outfit) return { tags: text.replace(/\n+/g, ', '), outfit: '' };
+        return { tags, outfit };
+    },
+
+    async _generateCpTags(slot, tagsKey, refIdKey, area, btn, outfitArea, outfitKey) {
         const s = AppState.data.broadcast.cpSettings || {};
         const refId = s[refIdKey];
         const blob = (refId && typeof IllustGallery !== 'undefined')
@@ -537,11 +578,13 @@ Rules:
             return;
         }
         const charName = ((slot === 'a' ? s.cpCharA : s.cpCharB) || '').trim();
-        await this._generateTagsForBlob(blob, charName, area, btn, (tags) => {
+        const saveKey = key => val => {
             if (!AppState.data.broadcast.cpSettings) AppState.data.broadcast.cpSettings = {};
-            AppState.data.broadcast.cpSettings[tagsKey] = tags;
+            AppState.data.broadcast.cpSettings[key] = val;
             Utils.saveData();
-        });
+        };
+        await this._generateTagsForBlob(blob, charName, area, btn, saveKey(tagsKey),
+            outfitArea ? { area: outfitArea, saveFn: saveKey(outfitKey) } : undefined);
     },
 
     // 立绘 Blob → 最长边缩到 1024 的 JPEG base64（原图直发容易超请求体积上限）

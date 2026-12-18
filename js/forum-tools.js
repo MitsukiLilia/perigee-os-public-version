@@ -227,40 +227,46 @@ Object.assign(Forum, {
         document.getElementById('exportModal').style.display = 'flex';
     },
 
-    _exportText() {
+    async _exportText() {
         document.getElementById('exportModal').style.display = 'none';
         const thread = this._findThread();
         if (!thread) return;
-
-        const title = this.stripTranslationTags(thread.title);
-        let lines = [];
-        lines.push(`■ ${title}`);
-        lines.push(`${'─'.repeat(40)}`);
 
         const allPosts = [
             { number: 1, author: thread.author, authorId: thread.authorId, timestamp: thread.timestamp, content: thread.content },
             ...(thread.replies || [])
         ];
+        // 帖子带中文译文块时先问导出哪个版本；没有译文直接导出原文
+        const hasTl = [thread.title, ...allPosts.map(p => p.content)].some(c => Utils.hasInlineTranslation(c));
+        const version = hasTl ? await Utils.chooseTxtVersion() : 'orig';
+        if (!version) return;
+
+        const title = this.stripTranslationTags(thread.title);
+        let shownTitle = title;
+        if (version !== 'orig' && Utils.hasInlineTranslation(thread.title)) {
+            const tlTitle = Utils.splitInlineTranslation(thread.title).map(s => s.tl).filter(Boolean).join(' ');
+            if (tlTitle) shownTitle = version === 'tl' ? tlTitle : `${title}（${tlTitle}）`;
+        }
+        let lines = [];
+        lines.push(`■ ${shownTitle}`);
+        lines.push(`${'─'.repeat(40)}`);
 
         const _nameLabel = I18n.t('forum.export_field_name', '名前：');
         const _idPrefix = I18n.t('forum.id_prefix', 'ID:');
         allPosts.forEach(p => {
             const dateStr = this.formatDate(p.timestamp);
             lines.push(`${p.number} ${_nameLabel}${p.author} ${dateStr} ${_idPrefix}${p.authorId}`);
-            // 去除翻译标签，只保留日语原文
-            const { jpText } = this.extractTranslations(p.content);
-            lines.push((jpText || p.content).trim());
+            if (version === 'orig') {
+                const { jpText } = this.extractTranslations(p.content);
+                lines.push((jpText || p.content).trim());
+            } else {
+                lines.push(Utils.composeInlineTranslation(p.content, version, '\n'));
+            }
             lines.push('');
         });
 
-        const text = lines.join('\n');
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${title.slice(0, 30)}.txt`;
-        a.click();
-        URL.revokeObjectURL(url);
+        const suffix = version === 'tl' ? '_' + I18n.t('txt.suffix_tl', '译文') : version === 'both' ? '_' + I18n.t('txt.suffix_both', '对照') : '';
+        Utils.downloadText(lines.join('\n'), `${title.slice(0, 30)}${suffix}.txt`);
     },
 
     async _exportImage() {

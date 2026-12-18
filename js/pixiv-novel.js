@@ -4000,13 +4000,14 @@ ${autoPerspectiveInstruction}
                 const n = (AppState.data.pixivData.novels || []).find(x => x.id === novelId);
                 if (!n) return;
                 if (mode === 'single') this._exportNovelTextSingle(n);
-                else if (mode === 'all') this._exportNovelTextAll(n);
+                else if (mode === 'all') this._exportNovelTextAll(n);   // 两者内部再问「原文/译文/对照」（有译文时）
             });
         });
         document.body.appendChild(modal);
     },
 
-    _cleanChapterContent(raw) {
+    _cleanChapterContent(raw, version) {
+        if (version === 'tl' || version === 'both') return Utils.composeInlineTranslation(raw, version);
         let c = raw || '';
         c = c.replace(/<br\s*\/?>/gi, '\n');
         c = c.replace(/<details[^>]*>[\s\S]*?<\/details>/gi, '');
@@ -4015,36 +4016,53 @@ ${autoPerspectiveInstruction}
         return c;
     },
 
-    _exportNovelTextSingle(novel) {
+    // 正文带中文译文块时要先问导出哪个版本；没有译文就不问、同步直接导出原文
+    _needsTxtVersion(chapters) {
+        return (chapters || []).some(ch => Utils.hasInlineTranslation(ch && ch.content));
+    },
+
+    _txtVersionSuffix(version) {
+        if (version === 'tl') return '_' + I18n.t('txt.suffix_tl', '译文');
+        if (version === 'both') return '_' + I18n.t('txt.suffix_both', '对照');
+        return '';
+    },
+
+    _exportNovelTextSingle(novel, version) {
         const chapter = novel.chapters[this.currentChapterIdx || 0];
-        const content = this._cleanChapterContent(chapter?.content);
+        if (!version) {
+            if (this._needsTxtVersion([chapter])) {
+                return Utils.chooseTxtVersion().then(v => { if (v) this._exportNovelTextSingle(novel, v); });
+            }
+            version = 'orig';
+        }
+        const content = this._cleanChapterContent(chapter?.content, version);
         const title = this.stripHtml(novel.title);
         const author = novel.author || I18n.t('pixiv.anonymous', '匿名');
         const tags = (novel.tags || []).join(' / ');
         const fullText = `${title}\n${I18n.t('pixiv.export_author_label', '作者')}：${author}\n${I18n.t('pixiv.export_tags_label', 'タグ')}：${tags}\n${'─'.repeat(40)}\n\n${content}`;
-        this._downloadTxt(fullText, `${title.slice(0, 30)}.txt`);
+        this._downloadTxt(fullText, `${title.slice(0, 30)}${this._txtVersionSuffix(version)}.txt`);
     },
 
-    _exportNovelTextAll(novel) {
+    _exportNovelTextAll(novel, version) {
+        if (!version) {
+            if (this._needsTxtVersion(novel.chapters)) {
+                return Utils.chooseTxtVersion().then(v => { if (v) this._exportNovelTextAll(novel, v); });
+            }
+            version = 'orig';
+        }
         const title = this.stripHtml(novel.title);
         const sep = '\n\n' + '─'.repeat(40) + '\n\n';
         const parts = (novel.chapters || []).map((ch, idx) => {
             const chTitle = this.stripHtml(ch.title || I18n.t('pixiv.chapter_n', {n: idx + 1}));
-            const body = this._cleanChapterContent(ch.content);
+            const body = this._cleanChapterContent(ch.content, version);
             return `${chTitle}\n\n${body}`;
         });
         const fullText = parts.join(sep);
-        this._downloadTxt(fullText, `${title.slice(0, 30)}_${I18n.t('pixiv.export_full_book_suffix', '全集')}.txt`);
+        this._downloadTxt(fullText, `${title.slice(0, 30)}_${I18n.t('pixiv.export_full_book_suffix', '全集')}${this._txtVersionSuffix(version)}.txt`);
     },
 
     _downloadTxt(text, filename) {
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(url);
+        Utils.downloadText(text, filename);
         Utils.showToast(I18n.t('t.pixiv_txt_saved', '✓ 已保存为 TXT'));
     },
 

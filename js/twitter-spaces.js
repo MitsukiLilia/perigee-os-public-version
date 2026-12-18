@@ -117,12 +117,57 @@ Object.assign(Twitter, {
         return !!(config && config.key && config.provider && modules.twitter !== false);
     },
 
-    // 世界書からキャラクター外見情報を抽出（推文全文 + IMAGE_DESC で照合）
+    // ツイート生成時の隠し行（IMAGE_CHARS / IMAGE_BRIEF / IMAGE_TAGS）を読む。art の絵だけに付く。
+    // chars＝絵に描かれている人物の名前、brief＝その 1 枚に描かれている内容、tags＝推文モデルが直接書いた NovelAI tag（v2.310・生图开着时才要求）。
+    // どれも画面には出さず、生図プロンプト作成だけに使う。
+    _parseImageBrief(block) {
+        const none = v => !v || /^(NONE|なし|無し)$/i.test(v);
+        const charsRaw = (block.match(/^IMAGE_CHARS:[ \t]*(.+)$/m) || [])[1]?.trim();
+        const briefRaw = (block.match(/^IMAGE_BRIEF:[ \t]*(.+)$/m) || [])[1]?.trim();
+        const tagsRaw = (block.match(/^IMAGE_TAGS:[ \t]*(.+)$/m) || [])[1]?.trim();
+        const out = {};
+        if (!none(charsRaw)) {
+            const names = charsRaw.split(/[、,，\/／]/).map(x => x.trim()).filter(x => x && !none(x));
+            if (names.length) out.chars = names.slice(0, 6);
+        }
+        if (!none(briefRaw)) out.brief = briefRaw.slice(0, 400);
+        if (!none(tagsRaw)) out.tags = tagsRaw.slice(0, 800);
+        return out;
+    },
+
+    // ===== 推文模型直接写 tag（v2.310）=====
+    // 官方推・粉丝推・ワンドロ（poipiku 绘师）三份输出格式共用这里的部件，规则段只有这一份。
+    // 生图关着（或生图模块没加载）时返回 null → 调用方什么都不加，推文提示词与改动前逐字一致。
+    // 返回 { chars, brief, tags, rules }：前三个是格式行 [ ] 里的说明正文（不带 art 条件，调用方自己包），rules＝「絵の tag の書き方」段。
+    _imageTagsPromptParts() {
+        if (typeof PixivIllust === 'undefined' || !this._hasImageApi()) return null;
+        const fixed = PixivIllust.getStoredCharTags().map(c => c.name);
+        const fixedRule = fixed.length
+            ? `\n- 外見固定キャラ（${fixed.join('、')}）は [CHARn|名前] の名前をこの表記のまま書き、性別・髪色・瞳色など基本の外見は書かない（自動で付く。髪型の変化だけは書く）。普段の衣装なら default_outfit。物語上の別の衣装や、場面・お題に合う服（部屋着・エプロン・コートなど）を着せる時は具体的な服装 tag を書き、default_outfit は混ぜない`
+            : '';
+        // v2.310 レビュー反映：例を1行・人数は 1girl/1boy 形式・画質 tag は書かせない（NAI 側で付く）・source/target は同じ tag で対に
+        return {
+            chars: 'その絵に描かれているキャラクターの名前を、作品設定の表記のまま「、」で区切って書く',
+            brief: '本文を見ない絵師がそのまま描けるよう、描く1枚の場面を2〜3文で。場所の見た目・向きと視線・姿勢や手元の動作（触れ合うなら誰が誰のどこに）・服装を含める',
+            tags: '直前の IMAGE_BRIEF を下の「絵の tag の書き方」の形式で1行の英語 Danbooru tag にする',
+            rules: `【絵の tag の書き方】（IMAGE_TAGS）
+例: [SCENE] 1girl, 1boy, cowboy shot, indoors, spaceship interior, living room, large window, starry sky [CHAR1|A] sitting, from side, facing another, looking at another, teasing smile, pajamas, source#hand on another's head [CHAR2|B] sitting, from side, blush, surprised, pajamas, target#hand on another's head
+- 1行で [SCENE] 人数(1girl / 1boy, 1girl / 2boys など)・構図・場所と背景・光や雰囲気 [CHAR1|名前] 姿勢・向きと視線・表情・動作・服装 [CHAR2|名前] …。1人でも [CHAR1|名前]、人物のいない絵は [SCENE] だけ。] の直後にコロンは付けない。各段40語以内。画質 tag とネガティブは書かない
+- 場所は地名でなく画面に見えるもので書く（宇宙船のリビングなら船内の造りや窓の外の星空まで）
+- 二人の並び（side by side / back to back）は [SCENE]、各自の向きと視線（facing another, looking at another）はその人の段。向き合う場面は from side / profile を添える。カメラ目線の場面でなければ looking at viewer・reaching towards viewer・outstretched hand は使わない
+- 二人の間の動作は同じ tag を、する側に source#tag、される側に target#tag、お互いなら両方に mutual#tag と対で書く（hand on another's head, touching hair, cheek pinching, clothes tug, holding hands など）。する側の段に相手の外見の語は書かない
+- 外見固定でない人物は段の先頭に 1girl/1boy、髪・瞳などの外見も書く。背景の群衆は [CHAR] に分けず [SCENE] に crowd${fixedRule}`
+        };
+    },
+
+    // 世界書からキャラクター外見情報を抽出（推文全文 + IMAGE_DESC + 絵に描かれている人物名 で照合）
     // excludeNames: 已有预存外貌 tag 的角色名 —— 其条目（title 精确匹配）不再塞给 LLM，省 token
-    _extractCharacterAppearance(tweetContent, imageDesc, excludeNames) {
+    // charNames: 絵に描かれている人物（IMAGE_CHARS）。名前で当たった条目を先頭に並べ、文字数上限で切られにくくする
+    _extractCharacterAppearance(tweetContent, imageDesc, excludeNames, charNames) {
         const wbIds = Utils.getActiveWorldBookIds();
         if (wbIds.length === 0) return '';
         const excluded = excludeNames || [];
+        const names = (charNames || []).filter(Boolean);
 
         const allEntries = [];
         wbIds.forEach(wbId => {
@@ -137,24 +182,47 @@ Object.assign(Twitter, {
 
         // 推文全文 + IMAGE_DESC 両方でエントリタイトル＋キーワードをマッチング
         const searchText = (tweetContent || '') + ' ' + (imageDesc || '');
-        const matched = [];
+        const hit = (entry, text) => (entry.title && text.includes(entry.title)) || entry.keys.some(k => k && text.includes(k));
+        const namedText = names.join(' ');
+        const named = [], others = [];
         for (const entry of allEntries) {
-            const titleMatch = entry.title && searchText.includes(entry.title);
-            const keyMatch = entry.keys.some(k => k && searchText.includes(k));
-            if (titleMatch || keyMatch) {
-                matched.push(`【${entry.title}】${entry.content}`);
-            }
+            const line = `【${entry.title}】${entry.content}`;
+            if (namedText && hit(entry, namedText)) named.push(line);
+            else if (hit(entry, searchText)) others.push(line);
         }
-        return matched.join('\n').substring(0, 1200);
+        return [...named, ...others].join('\n').substring(0, 1200);
     },
 
-    // 推文内容 + IMAGE_DESC + キャラ外見 → 英語プロンプト生成
-    async _buildImagePrompt(tweetContent, imageDesc) {
+    // 推文内容 + IMAGE_DESC（+ 隠し行の chars / brief）+ キャラ外見 → 英語プロンプト生成
+    // opts.chars / opts.brief はツイート生成時にあの回のモデルが書いたもの（設定と物語を全部知っている側）。
+    // ここの呼び出しは「その 1 枚を tag に訳す」だけにして、物語は注入しない。
+    // 隠し行の無い古いツイートとワンドロは、本文に名前が出ている预存外貌角色を人物名単として使う。
+    async _buildImagePrompt(tweetContent, imageDesc, opts) {
         const storedChars = PixivIllust.getStoredCharTags();
-        const charAppearance = this._extractCharacterAppearance(tweetContent, imageDesc, storedChars.map(c => c.name));
+        const brief = ((opts && opts.brief) || '').trim();
+        const canon = n => { const st = PixivIllust.findStoredChar(n, storedChars); return st ? st.name : String(n || '').trim(); };
+        let names = ((opts && opts.chars) || []).map(canon).filter(Boolean);
+        const hasCast = names.length > 0;
+        if (!hasCast) {
+            const text = (tweetContent || '') + ' ' + (imageDesc || '');
+            names = storedChars.filter(c => text.includes(c.name))
+                .sort((a, b) => text.indexOf(a.name) - text.indexOf(b.name)).map(c => c.name);
+        }
+        names = [...new Set(names)];
+        const charAppearance = this._extractCharacterAppearance(tweetContent, imageDesc, storedChars.map(c => c.name), hasCast ? names : []);
+
+        const castRule = hasCast
+            ? `- "Characters in the picture" is the full cast of this image: write one [CHAR] section per listed name, in the listed order, and nobody else. Names that only appear in the tweet text are not drawn`
+            : `- Determine the number and gender of characters from the tweet
+- IMPORTANT: If characters are mentioned in the tweet or character database, they MUST appear prominently in the illustration — never generate background-only/scenery-only images when characters are referenced`;
 
         const systemPrompt = `You are a prompt engineer for anime image generation (NovelAI V4.5).
-Convert the given tweet content and image description into English Danbooru-style tags.
+Convert the picture described below into English Danbooru-style tags for ONE single illustration (one frame — not a collage, not several panels).
+
+What to draw:
+- "Picture" says what this one image shows: who, wearing what, doing what, where, how it is framed. Translate that into tags
+- The tweet text is background only. Things it mentions that are not part of the picture stay out of the tags
+${castRule}
 
 CRITICAL — Character Separation Format:
 When the image has MULTIPLE characters, you MUST output in this structured format:
@@ -166,28 +234,29 @@ When the image has MULTIPLE characters, you MUST output in this structured forma
 When the image has only ONE character, output flat tags (no [SCENE]/[CHAR] markers).
 
 Rules:
-- Determine the number and gender of characters from the tweet
 - Each [CHAR] section MUST include the character's gender tag (1girl or 1boy) as the FIRST tag
 - Extract character appearance (hair color, eye color, clothing) from the provided character info
 - IMPORTANT: Each character's appearance must be STRICTLY separated — never mix character A's hair color into character B's section
-- If the tweet describes specific clothing/outfit that differs from the character info, use the tweet's description
-- [SCENE] should include: quality tags (masterpiece, best quality, amazing quality), composition, background, action, mood
+- Each character's own pose, action and expression go in that character's section, not in [SCENE]
+- State facing and gaze (facing another, side by side, back to back, looking at another). Use looking at viewer / towards viewer only when the picture has the character addressing the viewer
+- For an action between two characters, put source#action in the doer's section and target#action in the receiver's; mutual#action in both when they do it together (e.g. source#poking / target#poking). Name the body part touched (poking ahoge, hand on another's head)
+- If the picture describes specific clothing/outfit that differs from the character info, use the picture's description
+- [SCENE] should include: quality tags (masterpiece, best quality, amazing quality), number of people, composition, background, mood
 - For well-known anime/manga/game characters, include their name tag: character_name (series_name)
 - For original characters, use only visual descriptors
-- IMPORTANT: If characters are mentioned in the tweet or character database, they MUST appear prominently in the illustration — never generate background-only/scenery-only images when characters are referenced
 - Do NOT include negative prompt tags
 - Keep each section under 40 words${PixivIllust.fixedCharPromptSection(storedChars)}`;
 
-        const userMsg = `Tweet content (for context): ${tweetContent || imageDesc}
-Image description: ${imageDesc}
+        const userMsg = `Picture: ${brief || imageDesc || tweetContent || ''}
+${hasCast ? `Characters in the picture: ${names.join(', ')}\n` : ''}${brief && imageDesc ? `Caption shown on the image card: ${imageDesc}\n` : ''}Tweet text (background only): ${tweetContent || imageDesc || ''}
 ${charAppearance ? `\nCharacter appearance database:\n${charAppearance}` : ''}
 
 Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):`;
 
         try {
             const raw = await Utils.callChatAPI([{ role: 'user', content: userMsg }], systemPrompt);
-            // [SCENE]/[CHAR] 解析 + 预存外貌 tag 合并（共用逻辑）
-            const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars);
+            // [SCENE]/[CHAR] 解析 + 预存外貌 tag 合并（共用逻辑）。names を渡す＝モデルが名前を書き損ねても预存 tag が落ちない
+            const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars, names);
             if (parsed.charCaptions.length > 0) {
                 console.log(`[Twitter ImageGen] Multi-char prompt: scene="${parsed.positive.substring(0,50)}..." chars=${parsed.charCaptions.length}`);
             }
@@ -196,6 +265,20 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
             console.error('[Twitter ImageGen] Prompt build failed:', e);
             return null;
         }
+    },
+
+    // 推文模型写的 IMAGE_TAGS → {positive, negative, charCaptions, source:'direct'}。不调用 LLM。
+    // 名字照 IMAGE_CHARS 补位、预存外貌/常服的合并都走 PixivIllust.parseTagPromptOutput（四个生图模块共用）。
+    // tags 为空、或解析结果什么都没有 → null（调用方走兜底翻译）
+    _promptFromDirectTags(tags, chars) {
+        const raw = String(tags || '').trim();
+        if (!raw) return null;
+        const storedChars = PixivIllust.getStoredCharTags();
+        const canon = n => { const st = PixivIllust.findStoredChar(n, storedChars); return st ? st.name : String(n || '').trim(); };
+        const names = [...new Set((chars || []).map(canon).filter(Boolean))];
+        const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars, names);
+        if (!(parsed.positive || '').trim() && !(parsed.charCaptions || []).length) return null;
+        return { positive: parsed.positive, negative: '', charCaptions: parsed.charCaptions, source: 'direct' };
     },
 
     // ===== 画手ごとの画風（v2.294.0）=====
@@ -253,7 +336,14 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
         for (const tweet of artTweets) {
             this._generatingTweetImages.add(tweet.id);
             try {
-                const prompt = await this._buildImagePrompt(tweet.content, tweet.image.description);
+                // v2.311 推特漫画：整页一张走 twitter-manga.js（NovelAI V5）。失败不降级成插画；不是 NovelAI 时保持占位
+                if (tweet.image.manga && typeof this._generateMangaImage === 'function') {
+                    if ((await this._generateMangaImage(tweet)) === false) failCount++;
+                    continue;
+                }
+                // 推文模型直接写了 tag（v2.310）→ 不再调用 LLM 翻译；没有或解析不出东西 → 旧路 _buildImagePrompt
+                const prompt = this._promptFromDirectTags(tweet.image.tags, tweet.image.chars)
+                    || await this._buildImagePrompt(tweet.content, tweet.image.description, { chars: tweet.image.chars, brief: tweet.image.brief });
                 if (!prompt) continue;
 
                 const artStyle = this._artStyleFor(tweet);
@@ -267,6 +357,9 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
                     const id = 'tw_illust_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
                     await IllustGallery.save(id, blobs[0]);
                     tweet.image.generatedImageId = id;
+                    // 実際に送ったプロンプトを残す（全画面表示の「プロンプト」から見られる。変な絵が出た時の手がかり）
+                    // source: 'direct'＝推文模型写的 tag／'translated'＝兜底翻译（排查用，UI 不显示）
+                    tweet.image.genPrompt = { scene: prompt.positive || '', chars: prompt.charCaptions || [], style: artStyle ? (artStyle.name || '') : '', source: prompt.source || 'translated' };
                     Utils.saveData();
 
                     // DOM 上の対応するカードを差し替え
@@ -321,15 +414,41 @@ Generate image tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple characters):
         }));
     },
 
-    // 生成画像のフルスクリーン表示
+    // 生成画像のフルスクリーン表示。その絵のプロンプトが残っていれば「プロンプト」ボタンで開ける
+    _findImagePrompt(illustId) {
+        const t = this._ensureData();
+        for (const list of [t.npcTweets, t.tweets]) {
+            const tw = (list || []).find(x => x && x.image && x.image.generatedImageId === illustId);
+            if (tw) return tw.image.genPrompt || null;
+        }
+        return null;
+    },
     async _viewFullImage(illustId) {
         const url = await IllustGallery.getUrl(illustId);
         if (!url) return;
 
+        const gp = this._findImagePrompt(illustId);
+        const rows = gp ? [
+            gp.style ? [I18n.t('tw.img_prompt_style', '画風'), gp.style] : null,
+            [I18n.t('tw.img_prompt_scene', '場面'), gp.scene],
+            ...(gp.chars || []).map((c, i) => [I18n.t('tw.img_prompt_char', '人物') + ' ' + (i + 1), c]),
+            ...((gp.manga && typeof this._mangaPromptRows === 'function') ? this._mangaPromptRows(gp) : [])
+        ].filter(r => r && r[1]) : [];
+        const promptHtml = rows.length ? `
+            <button type="button" class="tw-fullimg-prompt-btn">${this._esc(I18n.t('tw.img_prompt_btn', 'プロンプト'))}</button>
+            <div class="tw-fullimg-prompt" hidden>${rows.map(r => `<div class="tw-fullimg-prompt-row"><span class="tw-fullimg-prompt-label">${this._esc(r[0])}</span>${this._esc(r[1])}</div>`).join('')}</div>` : '';
+
         const overlay = document.createElement('div');
         overlay.className = 'tw-fullimg-overlay';
-        overlay.innerHTML = `<img src="${url}" class="tw-fullimg">`;
+        const mangaHtml = (typeof this._mangaFullHtml === 'function') ? this._mangaFullHtml(illustId, url) : '';   // v2.311 漫画：带叠字
+        overlay.innerHTML = `${mangaHtml || `<img src="${url}" class="tw-fullimg">`}${promptHtml}`;
         overlay.onclick = () => overlay.remove();
+        const btn = overlay.querySelector('.tw-fullimg-prompt-btn');
+        const panel = overlay.querySelector('.tw-fullimg-prompt');
+        if (btn && panel) {
+            btn.onclick = (e) => { e.stopPropagation(); panel.hidden = !panel.hidden; };
+            panel.onclick = (e) => e.stopPropagation();
+        }
         document.body.appendChild(overlay);
     },
 

@@ -2019,8 +2019,8 @@ Generate cover illustration tags (use [SCENE]/[CHAR1]/[CHAR2] format if multiple
 
         try {
             const raw = await Utils.callChatAPI([{ role: 'user', content: userMsg }], systemPrompt);
-            // [SCENE]/[CHAR] 解析 + 预存外貌 tag 合并（共用逻辑）
-            const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars);
+            // [SCENE]/[CHAR] 解析 + 预存外貌 tag 合并（共用逻辑）。coverChars を渡す＝モデルが名前を書き損ねても预存 tag が落ちない
+            const parsed = PixivIllust.parseTagPromptOutput(raw, storedChars, coverChars);
             return { positive: parsed.positive, negative: '', charCaptions: parsed.charCaptions };
         } catch (e) {
             console.error('[Melonbooks ImageGen] Prompt build failed:', e);

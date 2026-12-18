@@ -20,6 +20,7 @@ const JournalIcons = {
     'niconico':        'tv-retro.webp',
     'weibo':           'speech-bubble.webp',
     'lofter':          'notepad-l.webp',
+    'encyclopedia':    'encyclopedia.webp',
     'writer':          'mailbox.webp',
     'lyric-lab':       'vinyl.webp',
     'mercari':         'parcel.webp',

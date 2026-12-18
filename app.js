@@ -260,6 +260,7 @@ const Navigation = {
             if (screenId === 'twitter') Twitter.init();
             if (screenId === 'weibo' && typeof Weibo !== 'undefined') Weibo.init();
             if (screenId === 'lofter' && typeof Lofter !== 'undefined') Lofter.init();
+            if (screenId === 'encyclopedia' && typeof Encyclopedia !== 'undefined') Encyclopedia.init();
             if (screenId === 'twitter-thread') Twitter.renderThread();
             if (screenId === 'twitter-dm') Twitter.renderDm();
             if (screenId === 'twitter-notif') Twitter.renderNotifications();

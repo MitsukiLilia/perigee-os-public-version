@@ -825,9 +825,9 @@ const Twitter = {
         ${this._renderUserImage(tweet, isNpcStr)}
         ${this._renderUserAudio(tweet, isNpcStr)}
         ${tweet.image ? (tweet.image.generatedImageId
-            ? `<div class="tw-image-card tw-image-generated" data-tweet-id="${tweet.id}" data-is-npc="${isNpcStr}" onclick="event.stopPropagation();Twitter._viewFullImage('${tweet.image.generatedImageId}')">
+            ? ((tweet.image.manga && typeof this._renderMangaCard === 'function') ? this._renderMangaCard(tweet, isNpcStr) : `<div class="tw-image-card tw-image-generated" data-tweet-id="${tweet.id}" data-is-npc="${isNpcStr}" onclick="event.stopPropagation();Twitter._viewFullImage('${tweet.image.generatedImageId}')">
                 <img src="" data-illust-id="${tweet.image.generatedImageId}" class="tw-generated-img" alt="${this._esc(tweet.image.description || '')}">
-               </div>`
+               </div>`)
             : `<div class="tw-image-card tw-image-placeholder${tweet.image.type === 'art' && this._hasImageApi() ? ' tw-image-generating' : ''}" data-tweet-id="${tweet.id}" data-is-npc="${isNpcStr}" style="background:${tweet.image.gradient || 'linear-gradient(135deg,#667eea,#764ba2)'};">
                 <img src="${this._imgPlaceholder(tweet.id)}" class="tw-placeholder-img" alt="" loading="lazy">
                 ${tweet.image.description ? `<span class="tw-image-desc tw-image-desc-overlay">${this._esc(tweet.image.description)}</span>` : ''}
@@ -1038,6 +1038,8 @@ ${quoteListLines}
 【ユーザー投稿】タグ付きはユーザーが NPC 身份で実際に投稿したツイートです — 別のNPCがこれに反応して引用するのは特に自然です。
 ` : '';
 
+        // v2.310 生图开着时：推文模型顺手写 IMAGE_TAGS（规则段共用 _imageTagsPromptParts）。关着 → null，提示词与以前逐字一致
+        const _img = this._imageTagsPromptParts();
         const systemPrompt = `あなたはアニメ作品のSNSシミュレーターです。
 公式キャラクター・スタッフアカウントがX（Twitter）に投稿するリアルな日本語ツイートを生成してください。
 それぞれの立場と人柄から出る、自然な内容にすること。
@@ -1069,6 +1071,8 @@ CONTENT: [ツイート本文。QUOTE の場合は引用元へのコメント。�
 IMAGE_EMOJI: [画像を表すemoji1つ、画像なしの場合NONE。QUOTEは基本NONE]
 IMAGE_DESC: [画像の簡潔な説明10字以内、画像なしの場合NONE]
 IMAGE_TYPE: [photo/art/screenshot/behind_the_scenes/NONE]
+IMAGE_CHARS: [IMAGE_TYPE が art の時だけ。その絵に描かれているキャラクターの名前を、作品設定の表記のまま「、」で区切って書く。人物のいない絵と art 以外は NONE]
+IMAGE_BRIEF: [IMAGE_TYPE が art の時だけ。${_img ? _img.brief : 'その1枚に描かれている内容を1〜2文で（誰が・どんな服装で・何をしていて・どこで・どんな構図か）。本文を読んでいない絵師がこれだけで描ける内容にする'}。複数の絵柄を告知するツイートでも、この1枚に描く絵柄を1つ決めて書く。art 以外は NONE]${_img ? `\nIMAGE_TAGS: [IMAGE_TYPE が art の時だけ。${_img.tags}。art 以外は NONE]` : ''}
 TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 REPLY_1: [ファン名]|[@handle]|[fan/industry/media]|[日本語のリプライ]
 REPLY_1_TL: [REPLY_1 本文の中国語（簡体字）翻訳、1行]
@@ -1077,7 +1081,7 @@ REPLY_2_TL: [REPLY_2 本文の中国語（簡体字）翻訳、1行]
 （リプライは必ず REPLY_n 行の直後に REPLY_n_TL 行を付けること。REPLY_n 行そのものは日本語のみ）
 
 - 画像は NEW ツイートの一部だけに付ける
-- ファンリプライは各ツイート0〜3件。発信者や内容によって数が違ってよい（リプライが無いツイートは REPLY 行を書かない）
+- ファンリプライは各ツイート0〜3件。発信者や内容によって数が違ってよい（リプライが無いツイートは REPLY 行を書かない）${_img ? '\n\n' + _img.rules : ''}
 ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
 
         const messages = [{ role: 'user', content: 'タイムラインを更新してください。最新の状況に基づいてNPCアカウントのツイートを生成してください。' }];
@@ -1128,8 +1132,8 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
             // MENTIONS_NPC: optional reply-to
             const mentionsRaw = (block.match(/^MENTIONS_NPC:[ \t]*(.*)$/m) || [])[1]?.trim() || '';
             const mentionsNpcHandle = !IGNORE_MENTIONS.has(mentionsRaw.toLowerCase()) ? mentionsRaw : null;
-            // Content: stop before IMAGE_EMOJI, TRANSLATION or REPLY_
-            const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
+            // Content: stop before IMAGE_EMOJI, IMAGE_TAGS, TRANSLATION or REPLY_
+            const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nIMAGE_TAGS:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
             if (!content) continue;
             // Translation (optional)
@@ -1182,7 +1186,7 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
             const imgDesc = (block.match(/^IMAGE_DESC:[ \t]*(.+)$/m) || [])[1]?.trim();
             const imgType = (block.match(/^IMAGE_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim();
             const image = (!quotedTweetId && imgEmoji && imgEmoji !== 'NONE')
-                ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '' }
+                ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '', ...this._parseImageBrief(block) }
                 : null;
             result.push({ npcId: npc.id, content, translation, replies, mentionsNpcHandle, image, quotedTweetId, quotedTweetIsNpc });
         }
@@ -1263,6 +1267,10 @@ ${typeof Utils !== 'undefined' ? Utils.getEventContextPrompt(3) : ''}`;
         // pixiv 自宣：誰が今回告知するかは先に代码で抽選し、その結果だけを伝える
         const promoPicks = this._pickPromoWorks();
 
+        // v2.310 生图开着时：IMAGE_TAGS 行＋「絵の tag の書き方」（官方推と共用）。关着 → null，提示词与以前逐字一致
+        const _img = this._imageTagsPromptParts();
+        // v2.311 推特漫画：生图开着、provider 是 NovelAI、且这一批抽中（约三成）才加 MANGA 行＋规则段（twitter-manga.js）。其他情况 null → 逐字不变
+        const _manga = (_img && typeof this._mangaPromptParts === 'function') ? this._mangaPromptParts() : null;
         const systemPrompt = `あなたはアニメ・メディア作品のX（Twitter）「おすすめ」タイムラインをシミュレーションしています。
 ファンや業界関係者のツイートを生成してください — 公式スタッフアカウントではありません。
 ${noContextRule}${phaseRule}
@@ -1301,6 +1309,8 @@ CONTENT: [ツイート本文]
 IMAGE_EMOJI: [画像を表すemoji1つ、画像なしの場合NONE]
 IMAGE_DESC: [画像の簡潔な説明10字以内、画像なしの場合NONE]
 IMAGE_TYPE: [photo/art/screenshot/NONE]
+IMAGE_CHARS: [IMAGE_TYPE が art の時だけ。その絵に描かれているキャラクターの名前を、作品設定の表記のまま「、」で区切って書く。人物のいない絵と art 以外は NONE]${_manga ? '\n' + _manga.decide : ''}
+IMAGE_BRIEF: [IMAGE_TYPE が art の時だけ。${_img ? _img.brief : 'その1枚に描かれている内容を1〜2文で（誰が・どんな服装で・何をしていて・どこで・どんな構図か）。本文を読んでいない絵師がこれだけで描ける内容にする'}。複数の絵柄を告知するツイートでも、この1枚に描く絵柄を1つ決めて書く。art 以外は NONE]${_img ? `\nIMAGE_TAGS: [IMAGE_TYPE が art の時だけ。${_img.tags}。art 以外は NONE]` : ''}${_manga ? '\n' + _manga.format : ''}
 QUOTE_AUTHOR: [引用元の発信者名、引用ツイートでない場合NONE]
 QUOTE_HANDLE: [引用元の@handle、引用ツイートでない場合NONE]
 QUOTE_CONTENT: [引用元ツイートの内容1-2行、引用ツイートでない場合NONE]
@@ -1330,7 +1340,7 @@ THREAD_3: [3/n ツイート本文]
 TRANSLATION: [全体の中国語（簡体字）翻訳、1行]
 - 投票は FANTWEET フォーマットで CONTENT の後に POLL 行を追加する:
 POLL: [選択肢1]|[票数]||[選択肢2]|[票数]||[選択肢3]|[票数]||[選択肢4]|[票数]
-（票数は100〜5000のリアルな数字。選択肢は2-4個）`;
+（票数は100〜5000のリアルな数字。選択肢は2-4個）${_img ? '\n\n' + _img.rules : ''}${_manga ? '\n\n' + _manga.rules : ''}`;
 
         const messages = [{ role: 'user', content: '最新情報をもとに、ファンや業界関係者のリアルなツイートを生成してください。' }];
         const raw = await Utils.callChatAPI(messages, systemPrompt);
@@ -1585,13 +1595,18 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
             const type = validTypes.includes(rawType) ? rawType : 'fan';
             // Content: stop before 任何结构化字段（v2.125.0：补全 POLL/PIXIV_*/IMAGE_DESC 等边界，
             // 否则 LLM 把 POLL 行紧跟 CONTENT 后时会被吞进正文当文字显示——作者真机发现的投票推 bug）
-            const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nIMAGE_DESC:|\nIMAGE_TYPE:|\nQUOTE_AUTHOR:|\nQUOTE_HANDLE:|\nQUOTE_CONTENT:|\nPIXIV_NOVEL_ID:|\nPIXIV_PROMO:|\nPIXIV_LINK:|\nPRIVATTER:|\nPOIPIKU:|\nGATED_TITLE:|\nODAI:|\nR18:|\nPASS:|\nPASS_HINT:|\nPOIP_CAT:|\nPOLL:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
+            const contentMatch = block.match(/CONTENT:[ \t]*\n?([\s\S]*?)(?=\nIMAGE_EMOJI:|\nIMAGE_DESC:|\nIMAGE_TYPE:|\nIMAGE_CHARS:|\nIMAGE_BRIEF:|\nIMAGE_TAGS:|\nMANGA:|\nMANGA_LAYOUT:|\nMANGA_P\d|\nQUOTE_AUTHOR:|\nQUOTE_HANDLE:|\nQUOTE_CONTENT:|\nPIXIV_NOVEL_ID:|\nPIXIV_PROMO:|\nPIXIV_LINK:|\nPRIVATTER:|\nPOIPIKU:|\nGATED_TITLE:|\nODAI:|\nR18:|\nPASS:|\nPASS_HINT:|\nPOIP_CAT:|\nPOLL:|\nTRANSLATION:|\nREPLY_\d|\s*$)/);
             const content = contentMatch ? contentMatch[1].trim() : '';
             // 画像（オプション）
             const imgEmoji = (block.match(/^IMAGE_EMOJI:[ \t]*(.+)$/m) || [])[1]?.trim();
             const imgDesc = (block.match(/^IMAGE_DESC:[ \t]*(.+)$/m) || [])[1]?.trim();
             const imgType = (block.match(/^IMAGE_TYPE:[ \t]*(.+)$/m) || [])[1]?.trim();
-            const image = (!isNone(imgEmoji)) ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '' } : null;
+            const image = (!isNone(imgEmoji)) ? { emoji: imgEmoji, description: imgDesc || '', gradient: this._imageGradient(imgType), type: imgType || '', ...this._parseImageBrief(block) } : null;
+            // v2.311 推特漫画：絵師の絵ツイートだけ。無効なら付けない（普通の絵として扱う）
+            if (image && image.type === 'art' && (type === 'doujin_artist' || type === 'fanart_share') && typeof this._parseManga === 'function') {
+                const manga = this._parseManga(block);
+                if (manga) image.manga = manga;
+            }
             // 引用ツイート（オプション）
             const qtAuthor = (block.match(/^QUOTE_AUTHOR:[ \t]*(.+)$/m) || [])[1]?.trim();
             const qtHandle = (block.match(/^QUOTE_HANDLE:[ \t]*(.+)$/m) || [])[1]?.trim();

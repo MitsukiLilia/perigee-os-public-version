@@ -1018,7 +1018,8 @@ ${this.getBilingualPrompt()}`;
 
     // ===== 関係者の「いいね／ブロック」が話題になるスレ（v2.293.0）=====
     // 推特で公式身分のままファンにいいね／ブロックし、ユーザーが「周りに知らせる」を選んだ時だけ呼ばれる。
-    // p = { kind: 'like'|'block', npcName, npcRole, npcHandle, targetName, targetHandle, tweetContent }
+    // p = { kind: 'like'|'block', npcName, npcRole, npcHandle, targetName, targetHandle, tweetContent, evidenceText }
+    // evidenceText：拉黑时被拉黑方公开过的言行（评论/推文），空串＝理由未公开
     async generateStaffActionThread(p) {
         const data = AppState.data.forumData;
         if (!data || !p) return false;
@@ -1028,11 +1029,15 @@ ${this.getBilingualPrompt()}`;
         const what = p.kind === 'like'
             ? `X（Twitter）で、作品関係者の ${who} がファンのツイートに「いいね」をしたのが見つかった。
 いいねされたツイート — ${p.targetName}: ${p.tweetContent}`
-            : `X（Twitter）で、作品関係者の ${who} が ${p.targetName}（${p.targetHandle}）というアカウントをブロックしたことが知られた。`;
+            : `X（Twitter）で、作品関係者の ${who} が ${p.targetName}（${p.targetHandle}）というアカウントをブロックしたことが知られた。${p.evidenceText ? `
+ブロックされたアカウントが公開の場でしていた発言（スクショが出回っている。ブロックのきっかけはこれだと受け止められている）:
+${p.evidenceText}` : ''}`;
         const tone = p.kind === 'like'
             ? `- 関係者がファンのツイートを見ていることへの反応が中心。反応の形は人によって違う
 - いいねされたツイートの内容を歪めないこと`
-            : `- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと
+            : `${p.evidenceText
+                ? '- スレ住民は上の発言を見たうえで話している。発言の中身に触れてよいが、上に書かれていない言動を捏造しないこと'
+                : '- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと'}
 - レスの大半は関係者の判断を支持する側。少数は成り行きを眺めているだけ。ブロックされた側を擁護するレスや、関係者を責めるレスは出さない
 - 過度な暴言・人格攻撃・差別的表現はしない`;
 

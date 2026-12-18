@@ -211,6 +211,43 @@ img.tw-profile-avatar { display: block; }
     border-radius: 8px;
     box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
 }
+.tw-fullimg-prompt-btn {
+    position: absolute;
+    right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    padding: 8px 14px;
+    border: 1px solid rgba(255, 255, 255, 0.5);
+    border-radius: 999px;
+    background: #15202b;
+    color: #ffffff;
+    font-size: 13px;
+    cursor: pointer;
+}
+.tw-fullimg-prompt {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    max-height: 50vh;
+    overflow-y: auto;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #15202b;
+    color: #e7e9ea;
+    font-size: 13px;
+    line-height: 1.6;
+    text-align: left;
+    cursor: text;
+    user-select: text;
+    -webkit-user-select: text;
+    word-break: break-word;
+}
+.tw-fullimg-prompt-row + .tw-fullimg-prompt-row { margin-top: 8px; }
+.tw-fullimg-prompt-label {
+    display: block;
+    color: #8b98a5;
+    font-size: 11px;
+}
 /* 投票ツイート */
 .tw-poll { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .tw-poll-option {

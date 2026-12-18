@@ -55,7 +55,7 @@ Object.assign(Twitter, {
     ${this._renderUserImage(tweet, isNpcStr)}
     ${this._renderUserAudio(tweet, isNpcStr)}
     ${tweet.image ? (tweet.image.generatedImageId
-        ? `<div class="tw-image-card tw-image-generated" onclick="event.stopPropagation();Twitter._viewFullImage('${tweet.image.generatedImageId}')"><img src="" data-illust-id="${tweet.image.generatedImageId}" class="tw-generated-img" alt="${this._esc(tweet.image.description || '')}"></div>`
+        ? ((tweet.image.manga && typeof this._renderMangaCard === 'function') ? this._renderMangaCard(tweet, null) : `<div class="tw-image-card tw-image-generated" onclick="event.stopPropagation();Twitter._viewFullImage('${tweet.image.generatedImageId}')"><img src="" data-illust-id="${tweet.image.generatedImageId}" class="tw-generated-img" alt="${this._esc(tweet.image.description || '')}"></div>`)
         : `<div class="tw-image-card tw-image-placeholder" style="background:${tweet.image.gradient || 'linear-gradient(135deg,#667eea,#764ba2)'};">
             <img src="${this._imgPlaceholder(tweet.id)}" class="tw-placeholder-img" alt="" loading="lazy">
             ${tweet.image.description ? `<span class="tw-image-desc tw-image-desc-overlay">${this._esc(tweet.image.description)}</span>` : ''}
@@ -1167,7 +1167,11 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         Utils.saveData();
         Utils.showToast(I18n.t('tw.toast_reply_blocked', 'ブロックして削除しました'));
         this.renderThread();
-        this._askPublicizeStaffAction('block', { name: target.author || '', handle: target.handle || '' });
+        this._askPublicizeStaffAction('block', {
+            name: target.author || '', handle: target.handle || '',
+            // 拉黑起因：这条评论本来就公开挂在推文下，大家看得到——交给反应生成，别让大家对着空气猜
+            evidence: [{ kind: 'reply', text: target.content || '', onTweet: tweet.content || '' }]
+        });
     },
 
     // ===== 时间线账号「ブロック」（v2.290）=====
@@ -1179,6 +1183,8 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         const t = this._ensureData();
         if (!Array.isArray(t.blockedUsers)) t.blockedUsers = [];
         const target = { handle: acc.handle, author: acc.name || '' };
+        // 删除前先记下这个账号最近公开的几条发言（推文＋评论），拉黑后给反应生成当「大家看到过的言行」
+        const evidence = this._collectRecentPublicPosts(acc.handle, 3);
         if (!this._isBlocked(target)) {
             t.blockedUsers.push({ handle: acc.handle, author: acc.name || '', npcId: null, blockedAt: Date.now() });
         }
@@ -1221,7 +1227,7 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         Utils.saveData();
         Utils.showToast(I18n.t('tw.toast_account_blocked', 'ブロックしました'));
         Navigation.goTo('twitter');
-        this._askPublicizeStaffAction('block', { name: acc.name || '', handle: acc.handle });
+        this._askPublicizeStaffAction('block', { name: acc.name || '', handle: acc.handle, evidence });
         // 拉黑的是写手 → 后台静默补一位新写手，池子人数不减
         if (lostWriter && typeof PixivNovel !== 'undefined' && PixivNovel._seedDoujinWriters) {
             PixivNovel._seedDoujinWriters(1).catch(e => console.warn('[block] 补位写手失败:', e));
@@ -1240,7 +1246,8 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         const npc = this._getNpc(me.npcId);
         const payload = {
             kind, npcName: me.name, npcRole: (npc && npc.role) || '', npcHandle: me.handle,
-            targetName, targetHandle: info.handle || '', tweetContent: info.tweetContent || ''
+            targetName, targetHandle: info.handle || '', tweetContent: info.tweetContent || '',
+            evidenceText: kind === 'block' ? this._blockEvidenceText(info.evidence) : ''
         };
         Utils.showToast(I18n.t('tw.toast_publicize_generating', '反応を生成中…'));
         const jobs = [this._generateStaffActionReactions(payload, info)];
@@ -1316,9 +1323,14 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
 作品の公式・関係者アカウント${who}が、あるアカウントをブロックしました。それを知ったファンたちのツイートを生成してください。
 
 ブロックされたアカウント: ${p.targetName}（${p.targetHandle}）
-
+${p.evidenceText ? `
+このアカウントが公開の場でしていた発言（ファンの目にも触れていた。ブロックのきっかけはこれだと受け止められている）:
+${p.evidenceText}
+` : ''}
 ルール:
-- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと
+${p.evidenceText
+    ? '- ファンは上の発言を見たうえで反応する。発言の中身に触れてよいが、上に書かれていない言動を捏造しないこと'
+    : '- ブロックの理由は公表されていない。理由を断定せず、ブロックされた側の具体的な言動を捏造しないこと'}
 - 反応の大半は関係者の判断を支持する側。少数は成り行きを眺めているだけ。ブロックされた側を擁護する声や、関係者を責める声は出さない
 - ブロックされた本人と ${p.npcName} 本人のツイートは生成しない
 - 過度な暴言・人格攻撃・差別的表現はしない
@@ -1353,6 +1365,36 @@ TRANSLATION: [CONTENTの中国語（簡体字）翻訳、1行]
         Utils.saveData();
         if (typeof this.renderTimeline === 'function') { try { this.renderTimeline(); } catch (e) { /* 画面外なら無視 */ } }
         return true;
+    },
+
+    // 某账号最近公开的发言：时间线推文＋挂在任意推文下的评论，按时间取最新 n 条
+    _collectRecentPublicPosts(handle, n) {
+        const t = this._ensureData();
+        const h = this._normHandle(handle);
+        if (!h) return [];
+        const out = [];
+        (t.npcTweets || []).forEach(tw => {
+            if (tw && tw.source === 'fan' && this._normHandle(tw.authorHandle) === h && tw.content) {
+                out.push({ kind: 'tweet', text: tw.content, ts: tw.timestamp || 0 });
+            }
+        });
+        [...(t.tweets || []), ...(t.npcTweets || [])].forEach(tw => {
+            (tw && tw.replies || []).forEach(r => {
+                if (r && !r.byUser && r.authorRole !== 'self' && this._normHandle(r.handle) === h && r.content) {
+                    out.push({ kind: 'reply', text: r.content, onTweet: tw.content || '', ts: r.timestamp || 0 });
+                }
+            });
+        });
+        return out.sort((a, b) => b.ts - a.ts).slice(0, n);
+    },
+
+    // 拉黑起因 → 提示词片段（日语）。没有可见言行时返回空串，提示词走「理由未公开」分支
+    _blockEvidenceText(evidence) {
+        const clip = (s, len) => { const x = String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(); return x.length > len ? x.slice(0, len) + '…' : x; };
+        const lines = (evidence || []).filter(e => e && e.text).map(e => e.kind === 'reply'
+            ? `- ツイート「${clip(e.onTweet, 80)}」へのリプライ：「${clip(e.text, 200)}」`
+            : `- 本人のツイート：「${clip(e.text, 200)}」`);
+        return lines.join('\n');
     },
 
     // プロフィール画面（常驻粉丝 / 预览）から

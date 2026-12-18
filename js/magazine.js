@@ -1750,10 +1750,33 @@ TITLE: [記事タイトル]
     },
 
     // ===== 导出 TXT =====
-    exportTxt(articleId) {
+    // 有译文时先问导出哪个版本（原文 / 译文 / 原文＋译文）；没有译文直接导出原文。null＝取消
+    _askTxtVersion(articles) {
+        return (articles || []).some(a => a && a.translation) ? Utils.chooseTxtVersion() : Promise.resolve('orig');
+    },
+
+    // 按版本取一篇的正文。只要译文但这篇没有译文时，退回原文
+    _articleBody(a, version) {
+        const orig = this._stripMarkdown(a.content || '');
+        if (!a.translation || version === 'orig') return orig;
+        const tl = this._stripMarkdown(a.translation);
+        if (version === 'tl') return tl;
+        return `${orig}\n\n${'─'.repeat(30)}\n${I18n.t('mag.txt_zh_translation_header', '【中文翻译】')}\n\n${tl}`;
+    },
+
+    _txtSuffix(version) {
+        if (version === 'tl') return '_' + I18n.t('txt.suffix_tl', '译文');
+        if (version === 'both') return '_' + I18n.t('txt.suffix_both', '对照');
+        return '';
+    },
+
+    async exportTxt(articleId) {
         const data = AppState.data.magazineData;
         const article = (data.articles || []).find(a => a.id === articleId);
         if (!article) return;
+        this.closeShareSheet();
+        const version = await this._askTxtVersion([article]);
+        if (!version) return;
 
         const typeLabel = this._TYPE_LABELS;
         const magName = data.magazineName || 'Animage';
@@ -1764,24 +1787,9 @@ TITLE: [記事タイトル]
         lines.push('');
         lines.push('─'.repeat(30));
         lines.push('');
-        lines.push(this._stripMarkdown(article.content || ''));
-        if (article.translation) {
-            lines.push('');
-            lines.push('─'.repeat(30));
-            lines.push(I18n.t('mag.txt_zh_translation_header', '【中文翻译】'));
-            lines.push('');
-            lines.push(this._stripMarkdown(article.translation));
-        }
+        lines.push(this._articleBody(article, version));
 
-        const text = lines.join('\n');
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${(article.title || article.theme || 'interview').slice(0, 30).replace(/[\\/:*?"<>|]/g, '_')}.txt`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.closeShareSheet();
+        Utils.downloadText(lines.join('\n'), `${(article.title || article.theme || 'interview').slice(0, 30)}${this._txtSuffix(version)}.txt`);
     },
 
     // ===== 导出长图 =====
@@ -1906,10 +1914,13 @@ TITLE: [記事タイトル]
         if (modal) modal.classList.add('active');
     },
 
-    exportAllTxt() {
+    async exportAllTxt() {
         const data = AppState.data.magazineData;
         const articles = data.articles || [];
         if (articles.length === 0) { Utils.showToast(I18n.t('t.mag_no_articles', '記事がありません')); return; }
+        document.getElementById('magazineExportModal')?.classList.remove('active');
+        const version = await this._askTxtVersion(articles);
+        if (!version) return;
         const magName = data.magazineName || 'Animage';
         const lines = [];
         articles.forEach((a, idx) => {
@@ -1923,20 +1934,12 @@ TITLE: [記事タイトル]
             lines.push('');
             lines.push('─'.repeat(30));
             lines.push('');
-            lines.push(this._stripMarkdown(a.content || ''));
+            lines.push(this._articleBody(a, version));
             lines.push('');
             lines.push('═'.repeat(30));
             lines.push('');
         });
-        const text = lines.join('\n');
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${magName}_全記事.txt`;
-        a.click();
-        URL.revokeObjectURL(url);
-        document.getElementById('magazineExportModal')?.classList.remove('active');
+        Utils.downloadText(lines.join('\n'), `${magName}_全記事${this._txtSuffix(version)}.txt`);
         Utils.showToast(I18n.t('t.mag_text_saved', '✓ テキストを保存しました'));
     },
 

@@ -1,6 +1,6 @@
 // Service Worker for Perigee OS
 // 版本号：每次更新代码时修改此版本号以强制更新缓存
-const VERSION = '2.306.1';
+const VERSION = '2.313.0';
 const CACHE_NAME = `perigee-os-v${VERSION}`;
 // vendor 大库独立持久缓存（js/vendor/ 内容不随版本变，activate 清理旧缓存时不删，
 // 避免每次发版重拉 ~1MB；不进 precache，首次用到时缓存、之后离线可用）
@@ -55,9 +55,12 @@ const coreUrls = [
   './js/twitter-social.js',
   './js/twitter-spaces.js',
   './js/twitter-profile.js',
+  './js/twitter-manga.js',
+  './js/cn-image.js',
   './js/wandoro.js',
   './js/weibo.js',
   './js/lofter.js',
+  './js/encyclopedia.js',
   './js/tts-engine.js',
   './js/magazine.js',
   './js/melonbooks.js',
@@ -109,6 +112,7 @@ const coreUrls = [
   './css/mercari.css',
   './css/weibo.css',
   './css/lofter.css',
+  './css/encyclopedia.css',
   './css/niconico.css',
   './css/melon.css',
   './css/tarot.css',
@@ -117,6 +121,7 @@ const coreUrls = [
   './css/forum.css',
   './css/pixiv.css',
   './css/twitter.css',
+  './css/twitter-manga.css',
   './css/wandoro.css',
   './css/line.css',
   './css/minus-one.css',
@@ -146,6 +151,7 @@ const coreUrls = [
   './assets/icons/journal/tv-retro.webp',
   './assets/icons/journal/speech-bubble.webp',
   './assets/icons/journal/notepad-l.webp',
+  './assets/icons/journal/encyclopedia.webp',
   './assets/icons/journal/mailbox.webp',
   './assets/icons/journal/vinyl.webp',
   './assets/icons/journal/parcel.webp',
@@ -167,6 +173,7 @@ const coreUrls = [
   './assets/icons/strawberry/niconico.webp',
   './assets/icons/strawberry/weibo.webp',
   './assets/icons/strawberry/lofter.webp',
+  './assets/icons/strawberry/encyclopedia.webp',
   './assets/icons/strawberry/writer.webp',
   './assets/icons/strawberry/lyric-lab.webp',
   './assets/icons/strawberry/mercari.webp',
@@ -187,6 +194,7 @@ const coreUrls = [
   './assets/icons/snow-country/niconico.webp',
   './assets/icons/snow-country/weibo.webp',
   './assets/icons/snow-country/lofter.webp',
+  './assets/icons/snow-country/encyclopedia.webp',
   './assets/icons/snow-country/writer.webp',
   './assets/icons/snow-country/lyric-lab.webp',
   './assets/icons/snow-country/mercari.webp',
@@ -207,6 +215,7 @@ const coreUrls = [
   './assets/icons/sakura/niconico.webp',
   './assets/icons/sakura/weibo.webp',
   './assets/icons/sakura/lofter.webp',
+  './assets/icons/sakura/encyclopedia.webp',
   './assets/icons/sakura/writer.webp',
   './assets/icons/sakura/lyric-lab.webp',
   './assets/icons/sakura/mercari.webp',
@@ -227,6 +236,7 @@ const coreUrls = [
   './assets/icons/summer-rain/niconico.webp',
   './assets/icons/summer-rain/weibo.webp',
   './assets/icons/summer-rain/lofter.webp',
+  './assets/icons/summer-rain/encyclopedia.webp',
   './assets/icons/summer-rain/writer.webp',
   './assets/icons/summer-rain/lyric-lab.webp',
   './assets/icons/summer-rain/mercari.webp',
@@ -351,6 +361,7 @@ const coreUrls = [
   './assets/icons/animal/gear-sprout.webp',
   './assets/icons/animal/globe-book.webp',
   './assets/icons/animal/leaf-notebook.webp',
+  './assets/icons/animal/encyclopedia.webp',
   './assets/icons/animal/magazine.webp',
   './assets/icons/animal/melon-bag.webp',
   './assets/icons/animal/moon-cards.webp',

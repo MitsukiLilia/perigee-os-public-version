@@ -592,6 +592,9 @@ const Lofter = {
             ? `\n【这批写在标签「${opts.tagName}」下】\n每篇内容都和这个标签有关，TAGS 里都带上「${opts.tagName}」。${tagTitles.length ? `\n这个标签下已经有的文（不要撞同一个点）：\n${tagTitles.map(t => '- ' + t).join('\n')}` : ''}\n`
             : '';
 
+        // v2.312 画手配图：没启用、或这批没有画手时是 null，下面几处都不加东西
+        const img = (typeof CnImage !== 'undefined') ? CnImage.promptParts('lofter', npcs) : null;
+
         const system = `你在模拟中国 lofter 平台上的几位不同的同人作者，下方列表里每人发布一篇新作或创作动态。
 
 【作者的定位 — 先是作者，其次才是粉丝】
@@ -636,7 +639,7 @@ ${plotGate.promptGateText}
 - 不评判其他粉丝群体 / 不贬低其他作品（cp_fan 允许极轻度对家阴阳、但不指向具体 NPC 真名、不让首页变撕逼）
 - 不主动提及现实政治 / 性别议题
 
-【铁律】必须使用简体中文输出。严禁繁体字、严禁日语 / 英语整句（OOC 等少数 ACG 缩写可保留）。上方资料里的日文只作参考，写出来一律是简体中文。
+【铁律】必须使用简体中文输出。严禁繁体字、严禁日语 / 英语整句（OOC 等少数 ACG 缩写可保留）。上方资料里的日文只作参考，写出来一律是简体中文。${img ? img.iron : ''}
 
 【严格输出格式】对每个 NPC 用 ---LOF--- 分隔：
 ---LOF---
@@ -646,8 +649,8 @@ TITLE: 标题（短文常没有，没有就让这一行冒号后为空）
 TAGS: #标签1 #标签2（数量和内容按作者习惯来，不必每篇一样）
 CONTENT:
 正文，多行均可
-HAS_IMAGES: true 或 false
-IMAGE_COUNT: 0-9（HAS_IMAGES 为 false 时填 0）
+${img ? img.format + '\n' : ''}HAS_IMAGES: true 或 false${img ? '（fan_artist 固定写 true）' : ''}
+IMAGE_COUNT: 0-9（HAS_IMAGES 为 false 时填 0${img ? '；fan_artist 固定写 1' : ''}）
 CP_FLAG: main / none / multi
 EDITED_AGO: 模糊时间（刚刚 / 1小时前 / 4天前 这类）
 EDIT_LOCATION: 一个真实的省份或城市
@@ -658,7 +661,7 @@ COMMENT_2: 评论者昵称|内容
 TAG: [N2]
 ...
 
-不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。`;
+不要输出 JSON、不要 markdown 代码块、不要 prefix、不要其他说明文字。${img ? '\n\n' + img.rules : ''}`;
 
         // user：本次具体任务（NPC 列表 + 用户方向 + 触发）—— 动态部分放 user message
         const user = `按下方 NPC 列表，为每个 NPC 各写 1 篇短文 / 杂谈，共 ${npcs.length} 篇。
@@ -703,13 +706,14 @@ ${npcLines}
             const title = this._lofField(block, 'TITLE');
             const summary = this._lofField(block, 'SUMMARY');   // v2.305.0 格式里已不要求；老格式输出仍兼容
             const tags = this._parseLofterTags(this._lofField(block, 'TAGS') || '');
-            const contentMatch = block.match(/CONTENT[ \t]*[:：][ \t]*([\s\S]*?)(?=\n\s*\**\s*(?:HAS_IMAGES|COMMENT_\d+|IMAGE_COUNT|CP_FLAG|EDITED_AGO|EDIT_LOCATION)\s*\**\s*[:：]|$)/i);
+            const contentMatch = block.match(/CONTENT[ \t]*[:：][ \t]*([\s\S]*?)(?=\n\s*\**\s*(?:HAS_IMAGES|COMMENT_\d+|IMAGE_COUNT|IMAGE_CHARS|IMAGE_BRIEF|IMAGE_TAGS|CP_FLAG|EDITED_AGO|EDIT_LOCATION)\s*\**\s*[:：]|$)/i);
             const content = contentMatch ? contentMatch[1].trim() : '';
             if (!content) continue;
 
             const hasImagesRaw = (this._lofField(block, 'HAS_IMAGES') || '').toLowerCase();
             const hasImages = /^true/.test(hasImagesRaw) || npc.type === 'fan_artist';
             const imageCount = parseInt((this._lofField(block, 'IMAGE_COUNT') || '').match(/\d+/)?.[0] || (hasImages ? '1' : '0'), 10);
+            const image = (typeof CnImage !== 'undefined') ? CnImage.imageFor('lofter', npc, block) : null;
             const cpFlagRaw = ((this._lofField(block, 'CP_FLAG') || '').toLowerCase().match(/^(main|none|multi)/) || [])[1];
             const cpFlag = cpFlagRaw || 'none';
             const editedAgo = this._lofField(block, 'EDITED_AGO') || '刚刚';
@@ -734,7 +738,8 @@ ${npcLines}
                 tags,
                 content,
                 hasImages,
-                imageCount: Math.max(0, Math.min(9, imageCount)),
+                imageCount: image ? 1 : Math.max(0, Math.min(9, imageCount)),
+                ...(image ? { image } : {}),
                 cpFlag,
                 editedAgo,
                 editLocation,
@@ -746,7 +751,7 @@ ${npcLines}
 
     // 拼 article 对象
     _buildArticleFromBlock(parsed) {
-        const { npc, articleType, title, summary, tags, content, hasImages, imageCount, cpFlag, editedAgo, editLocation, comments } = parsed;
+        const { npc, articleType, title, summary, tags, content, hasImages, imageCount, image, cpFlag, editedAgo, editLocation, comments } = parsed;
         const fc = npc.followerCount || 1000;
         const now = Date.now();
         const articleId = 'lof_' + this._uuid();
@@ -772,6 +777,7 @@ ${npcLines}
             content,
             hasImages,
             imageCount,
+            ...(image ? { image } : {}),
             tags: tags || [],
             authorNpcId: npc.id,
             authorName: npc.name,
@@ -844,6 +850,7 @@ ${npcLines}
                 if (npc?.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
             });
             Utils.saveData();
+            if (typeof CnImage !== 'undefined') CnImage.generate('lofter', newArticles);
             return newArticles;
         } catch (e) {
             console.error('[Lofter shorts gen]', e);
@@ -1486,6 +1493,9 @@ ${npcLines}
         const count = article.imageCount || 1;
         const angleHash = (article.id || '').split('').reduce((s, c) => s + c.charCodeAt(0), 0);
         const colorBg = ['#ffd6e0', '#d6e8ff', '#e3d6ff', '#fff0d6', '#d6ffe6', '#ffeaa7'][angleHash % 6];
+        // v2.312 画手配图：有 image 的帖用图框（图回来后原地替换）
+        const frame = (article.image && typeof CnImage !== 'undefined') ? CnImage.frameHtml('lofter', article, 'card', colorBg) : '';
+        if (frame) return frame;
         const multiBadge = count > 1
             ? `<div class="lof-card-img-multi-badge">${count}</div>`
             : '';
@@ -1580,6 +1590,7 @@ ${npcLines}
         const followBtnLabel = isFollowed
             ? I18n.t('lofter.btn_followed', '已关注')
             : I18n.t('lofter.btn_follow', '关注');
+        const imageHtml = (article.image && typeof CnImage !== 'undefined') ? CnImage.frameHtml('lofter', article, 'detail') : '';
 
         const inner = `
             <div class="lof-detail-bar">
@@ -1599,7 +1610,7 @@ ${npcLines}
             <div class="lof-detail-body">
                 ${titleHtml}
                 ${summaryHtml}
-                <div class="lof-detail-content">${contentParagraphs}</div>
+                ${imageHtml}<div class="lof-detail-content">${contentParagraphs}</div>
                 ${tagsHtml ? `<div class="lof-detail-tags">${tagsHtml}</div>` : ''}
                 <div class="lof-detail-edit-meta">
                     <span class="lof-detail-edit-time">${I18n.t('lofter.edited_at', '编辑于')} ${this._escapeHtml(article.editedAgoDisplay || '')}${article.editLocation ? ' · ' + this._escapeHtml(article.editLocation) : ''}</span>
@@ -2003,10 +2014,11 @@ ${npcLines}
         const excerpt = article.synopsis
             ? `${article.synopsis}\n……\n${body.slice(-200)}`
             : body.slice(0, 380);
+        const imgBrief = (typeof CnImage !== 'undefined') ? CnImage.briefOf(article) : '';
         const prompt = `${authorDesc}${titleLine}${tagsLine}${colLine}
 你这篇写的内容（摘录）：
 ${excerpt}
-
+${imgBrief ? `你这篇配的图画的是：${imgBrief}（不编这里没写的细节）\n` : ''}
 一位读者在这篇下面留言：「${String(playerCommentText || '').slice(0, 200)}」
 以你本人的身份回复这条评论：语气、冷热和长短按你的简介和账号类型来，可以接读者提到的具体内容；开头不要套固定的客套话。回复里不要把还没公开的剧情当成已经发生的事。
 【铁律】必须使用简体中文输出。严禁繁体字、严禁日语、严禁英语整句。
@@ -2881,6 +2893,7 @@ ${excerpt}
                 if (npc?.lofter) npc.lofter.articleCount = (npc.lofter.articleCount || 0) + 1;
             });
             Utils.saveData();
+            if (typeof CnImage !== 'undefined') CnImage.generate('lofter', articles);
             return articles.length;
         } catch (e) {
             console.warn('[Lofter tag seed]', e);
@@ -3559,6 +3572,7 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         const ld = AppState.data.lofterData;
         if (!ld) return;
         const article = (ld.articles || []).find(a => a.id === articleId);
+        if (typeof CnImage !== 'undefined') CnImage.removeFor(article);
         ld.articles = (ld.articles || []).filter(a => a.id !== articleId);
         ['myLikedArticleIds', 'myFavoritedArticleIds', 'myFootprintArticleIds', 'myReadLaterArticleIds'].forEach(k => {
             if (Array.isArray(ld[k])) ld[k] = ld[k].filter(id => id !== articleId);
@@ -4651,7 +4665,7 @@ ${userPromptBlock}${styleInstruction ? `${styleInstruction}↑ 合集名 / 简�
         if (item.hasImages) {
             return `
                 <div class="lof-article-thumb lof-article-thumb-img" data-article-id="${item.id}" style="background:${colorBg}">
-                    ${item.imageCount > 1 ? `<div class="lof-thumb-multi-badge">${item.imageCount}</div>` : ''}
+                    ${(item.image && typeof CnImage !== 'undefined') ? CnImage.frameHtml('lofter', item, 'thumb') : ''}${item.imageCount > 1 ? `<div class="lof-thumb-multi-badge">${item.imageCount}</div>` : ''}
                 </div>
             `;
         }

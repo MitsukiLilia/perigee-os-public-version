@@ -1,0 +1,178 @@
+/* twitter-manga.css — 推特漫画（v2.311）：竖图整页卡＋图上叠字。
+   叠字不用 text-shadow（手机小字发糊）。拟声的白字黑描边用 -webkit-text-stroke + paint-order。
+   字号用容器宽度单位（cqw），跟着图片宽度缩放。 */
+
+/* ---- 时间线／详情：整页卡（比例由行内 aspect-ratio 给） ---- */
+.tw-image-card.tw-manga {
+    display: block;
+    position: relative;
+    padding: 0;
+    min-height: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--border-color, #cfd9de);
+    container-type: inline-size;
+    cursor: zoom-in;
+}
+.tw-manga .tw-manga-img {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    object-fit: fill;
+    border-radius: 12px;
+}
+
+/* ---- 全屏 ---- */
+.tw-manga-full {
+    position: relative;
+    width: min(calc(var(--app-w) * 0.92), calc(90vh * var(--mg-w) / var(--mg-h)));
+    container-type: inline-size;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #ffffff;
+}
+.tw-manga-full-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+}
+
+/* ---- 叠字层 ---- */
+.tw-manga-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    font-size: 13px;
+    font-size: 3.6cqw;   /* 340px 宽时约 12px */
+    line-height: 1.35;
+    color: #111111;
+    font-family: "Hiragino Maru Gothic ProN", "Hiragino Sans", "PingFang SC", "Noto Sans CJK JP", sans-serif;
+}
+.tw-mg-panel {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 4%;            /* 不压格线：离格子边留余量 */
+}
+
+/* 说话／心里话：从格子右上开始，往左下排 */
+.tw-mg-talk {
+    position: absolute;
+    top: 6%;
+    right: 5%;
+    display: flex;
+    gap: 0.5em;
+}
+.tw-mg-h .tw-mg-talk {
+    flex-direction: column;
+    align-items: flex-end;
+    max-width: 66%;
+}
+.tw-mg-h .tw-mg-talk > :nth-child(2) { margin-right: 1.6em; }
+.tw-mg-h .tw-mg-talk > :nth-child(3) { margin-right: 3.2em; }
+.tw-mg-v .tw-mg-talk {
+    flex-direction: row-reverse;
+    align-items: flex-start;
+    max-height: 82%;
+}
+.tw-mg-v .tw-mg-talk > :nth-child(2) { margin-top: 1.6em; }
+.tw-mg-v .tw-mg-talk > :nth-child(3) { margin-top: 3.2em; }
+
+.tw-mg-bubble {
+    position: relative;
+    display: block;
+    padding: 0.45em 0.7em;
+    background: #ffffff;
+    color: #111111;
+    word-break: break-word;
+}
+.tw-mg-v .tw-mg-bubble {
+    writing-mode: vertical-rl;
+    text-orientation: mixed;
+    padding: 0.7em 0.45em;
+    max-height: 100%;
+}
+.tw-mg-speech {
+    border: 1.5px solid #111111;
+    border-radius: 1.1em;
+}
+/* 小尾巴 */
+.tw-mg-speech::after {
+    content: '';
+    position: absolute;
+    left: 22%;
+    bottom: -0.42em;
+    width: 0.7em;
+    height: 0.7em;
+    background: #ffffff;
+    border-right: 1.5px solid #111111;
+    border-bottom: 1.5px solid #111111;
+    transform: rotate(45deg) skew(8deg, 8deg);
+}
+.tw-mg-v .tw-mg-speech::after { left: 18%; }
+.tw-mg-thought {
+    border: 1.5px dashed #111111;
+    border-radius: 1.6em;
+}
+
+/* 拟声：大号、白字黑描边、略倾斜、不加框；放格子中段偏边 */
+.tw-mg-sfx {
+    position: absolute;
+    left: 7%;
+    top: 42%;
+    font-size: 2.1em;
+    font-weight: 900;
+    line-height: 1;
+    color: #ffffff;
+    -webkit-text-stroke: 0.12em #111111;
+    paint-order: stroke fill;
+    transform: rotate(-9deg);
+    white-space: nowrap;
+}
+.tw-mg-v .tw-mg-sfx { writing-mode: vertical-rl; }
+
+/* 旁白：方框贴格子左上 */
+.tw-mg-narrs {
+    position: absolute;
+    top: 6%;
+    left: 5%;
+    max-width: 55%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3em;
+}
+.tw-mg-v .tw-mg-narrs { flex-direction: row-reverse; max-height: 70%; }
+.tw-mg-narr {
+    display: block;
+    padding: 0.35em 0.55em;
+    background: #ffffff;
+    color: #111111;
+    border: 1.5px solid #111111;
+    font-size: 0.9em;
+}
+.tw-mg-v .tw-mg-narr { writing-mode: vertical-rl; padding: 0.55em 0.35em; }
+
+/* 「訳」按钮：卡片右下角 */
+.tw-manga-tl-btn {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 2;
+    min-width: 32px;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-radius: 999px;
+    background: #0f1419;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.tw-manga-tl-btn.is-on {
+    background: #1d9bf0;
+    border-color: #1d9bf0;
+}
